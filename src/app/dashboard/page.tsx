@@ -5,14 +5,23 @@ import { authClient } from "@/lib/auth/client";
 import { LogOut, Loader2 } from "lucide-react";
 
 export default function DashboardPage() {
-  const { data: session, isPending } = authClient.useSession();
+  const { data: session, isPending, error } = authClient.useSession();
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    if (!isPending && !session?.user) {
-      window.location.href = "/login";
+    if (!isPending && (!session?.user || error)) {
+      window.location.replace("/login");
     }
-  }, [session, isPending]);
+  }, [session, isPending, error]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      if (isPending) {
+        window.location.replace("/login");
+      }
+    }, 3000);
+    return () => clearTimeout(timer);
+  }, [isPending]);
 
   if (isPending) {
     return (
@@ -25,7 +34,7 @@ export default function DashboardPage() {
     );
   }
 
-  if (!session?.user) {
+  if (!session?.user || error) {
     return null;
   }
 
@@ -36,7 +45,7 @@ export default function DashboardPage() {
     } catch (e) {
       console.error("Sign out error", e);
     } finally {
-      window.location.href = "/login";
+      window.location.replace("/login");
     }
   };
 
