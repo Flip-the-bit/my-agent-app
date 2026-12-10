@@ -1,11 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { createAuthClient } from "@neon/auth";
+import { authClient } from "@/lib/auth/client";
 import { useRouter } from "next/navigation";
-
-const authClient = createAuthClient(process.env.NEXT_PUBLIC_NEON_AUTH_BASE_URL || "");
-
 
 export default function LoginPage() {
   const [isSignUp, setIsSignUp] = useState(false);
