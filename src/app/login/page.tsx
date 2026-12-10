@@ -2,7 +2,6 @@
 
 import { useState } from "react";
 import { authClient } from "@/lib/auth/client";
-import { useRouter } from "next/navigation";
 
 export default function LoginPage() {
   const [isSignUp, setIsSignUp] = useState(false);
@@ -11,7 +10,6 @@ export default function LoginPage() {
   const [name, setName] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const router = useRouter();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -28,7 +26,7 @@ export default function LoginPage() {
         if (result.error) {
           setError(result.error.message || "Sign up failed");
         } else {
-          router.push("/dashboard");
+          window.location.href = "/dashboard";
         }
       } else {
         const result = await authClient.signIn.email({
@@ -38,7 +36,7 @@ export default function LoginPage() {
         if (result.error) {
           setError(result.error.message || "Sign in failed");
         } else {
-          router.push("/dashboard");
+          window.location.href = "/dashboard";
         }
       }
     } catch (err: any) {
