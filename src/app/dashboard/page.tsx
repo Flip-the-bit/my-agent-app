@@ -1,78 +1,394 @@
-'use client';
+"use client";
 
-import { useEffect, useState } from "react";
+import { useState, useEffect, useRef } from "react";
 import { authClient } from "@/lib/auth/client";
-import { LogOut, Loader2 } from "lucide-react";
+import {
+  MessageSquarePlus,
+  Send,
+  LogOut,
+  User,
+  Loader2,
+  Bot,
+  ExternalLink,
+  Globe,
+  Sparkles,
+  Menu,
+  X
+} from "lucide-react";
+
+interface Thread {
+  id: string;
+  title: string;
+  created_at: string;
+}
 
 export default function DashboardPage() {
-  const { data: session, isPending, error } = authClient.useSession();
-  const [loading, setLoading] = useState(false);
+  const { data: session, isPending } = authClient.useSession();
+  const [threads, setThreads] = useState<Thread[]>([]);
+  const [currentThreadId, setCurrentThreadId] = useState<string | null>(null);
+  const [loadingThreads, setLoadingThreads] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+
+  const [messages, setMessages] = useState<Array<{ id: string; role: string; content: string; toolInvocations?: Array<{ toolCallId: string; toolName: string; state: string; result?: { url?: string } }> }>>([]);
+  const [input, setInput] = useState("");
+  const [isLoading, setIsLoading] = useState(false);
 
   useEffect(() => {
-    if (!isPending && (!session?.user || error)) {
+    if (!isPending && !session?.user) {
       window.location.replace("/login");
     }
-  }, [session, isPending, error]);
+  }, [session, isPending]);
+
+  const createNewThread = async () => {
+    try {
+      const res = await fetch("/api/threads", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: "New Conversation" }),
+      });
+      if (res.ok) {
+        const newThread = await res.json();
+        setThreads((prev) => [newThread, ...prev]);
+        setCurrentThreadId(newThread.id);
+        setMessages([]);
+      }
+    } catch (err) {
+      console.error("Failed to create thread", err);
+    }
+  };
 
   useEffect(() => {
-    const timer = setTimeout(() => {
-      if (isPending) {
-        window.location.replace("/login");
-      }
-    }, 3000);
-    return () => clearTimeout(timer);
-  }, [isPending]);
+    if (session?.user) {
+      let active = true;
+      fetch("/api/threads")
+        .then((res) => (res.ok ? res.json() : { threads: [] }))
+        .then((data) => {
+          if (!active) return;
+          const ths = data.threads || [];
+          setThreads(ths);
+          if (ths.length > 0 && !currentThreadId) {
+            setCurrentThreadId(ths[0].id);
+          } else if (ths.length === 0 && !currentThreadId) {
+            fetch("/api/threads", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ title: "New Conversation" }),
+            })
+              .then((r) => (r.ok ? r.json() : null))
+              .then((newT) => {
+                if (newT && active) {
+                  setThreads((prev) => [newT, ...prev]);
+                  setCurrentThreadId(newT.id);
+                  setMessages([]);
+                }
+              })
+              .catch((e) => console.error("Failed to create thread", e));
+          }
+        })
+        .catch((err) => console.error("Failed to load threads", err))
+        .finally(() => {
+          if (active) setLoadingThreads(false);
+        });
 
-  if (isPending) {
+      return () => {
+        active = false;
+      };
+    }
+  }, [session, currentThreadId]);
+
+  const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setInput(e.target.value);
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!input.trim() || isLoading || !currentThreadId) return;
+
+    const userContent = input;
+    setInput("");
+    const userMsg = {
+      id: crypto.randomUUID(),
+      role: "user",
+      content: userContent,
+    };
+    setMessages((prev) => [...prev, userMsg]);
+    setIsLoading(true);
+
+    try {
+      const res = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          messages: [...messages, userMsg].map((m) => ({ role: m.role, content: m.content })),
+          threadId: currentThreadId,
+        }),
+      });
+
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error((errData as { error?: string }).error || "Failed to generate response");
+      }
+
+      const reader = res.body?.getReader();
+      const decoder = new TextDecoder();
+      const assistantMsg: { id: string; role: string; content: string; toolInvocations?: Array<{ toolCallId: string; toolName: string; state: string; result?: { url?: string } }> } = {
+        id: crypto.randomUUID(),
+        role: "assistant",
+        content: "",
+        toolInvocations: [],
+      };
+      setMessages((prev) => [...prev, assistantMsg]);
+
+      if (reader) {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          const chunk = decoder.decode(value, { stream: true });
+          assistantMsg.content += chunk;
+          setMessages((prev) => [...prev.slice(0, -1), { ...assistantMsg }]);
+        }
+      }
+    } catch (err: unknown) {
+      const errMessage = err instanceof Error ? err.message : String(err);
+      console.error("Chat error:", err);
+      setMessages((prev) => [
+        ...prev,
+        { id: crypto.randomUUID(), role: "assistant", content: "Error: " + errMessage },
+      ]);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, isLoading]);
+
+
+  const handleSignOut = async () => {
+    await authClient.signOut();
+    window.location.replace("/login");
+  };
+
+  if (isPending || loadingThreads) {
     return (
-      <div className="flex h-screen bg-slate-950 text-slate-100 items-center justify-center">
-        <div className="flex flex-col items-center gap-3">
-          <Loader2 className="w-8 h-8 animate-spin text-indigo-500" />
-          <p className="text-sm text-slate-400">Loading...</p>
-        </div>
+      <div className="flex min-h-screen items-center justify-center bg-slate-950">
+        <Loader2 className="h-8 w-8 animate-spin text-indigo-500" />
       </div>
     );
   }
 
-  if (!session?.user || error) {
+
+  if (!session?.user) {
     return null;
   }
 
-  const handleSignOut = async () => {
-    try {
-      setLoading(true);
-      await authClient.signOut();
-    } catch (e) {
-      console.error("Sign out error", e);
-    } finally {
-      window.location.replace("/login");
-    }
-  };
-
-  const user = session.user;
-
   return (
-    <div className="flex h-screen bg-slate-950 text-slate-100 items-center justify-center p-6">
-      <div className="max-w-md w-full bg-slate-900 border border-slate-800 rounded-2xl p-8 shadow-2xl text-center space-y-6">
-        <div className="w-16 h-16 rounded-2xl bg-indigo-600/20 border border-indigo-500/30 flex items-center justify-center text-indigo-400 text-2xl mx-auto">
-          ⚡
+    <div className="flex h-screen bg-slate-950 overflow-hidden text-slate-100">
+      {sidebarOpen && (
+        <div 
+          className="fixed inset-0 z-40 bg-black/60 md:hidden"
+          onClick={() => setSidebarOpen(false)}
+        />
+      )}
+
+      <aside className={`
+        fixed inset-y-0 left-0 z-50 w-72 bg-slate-900 border-r border-slate-800 flex flex-col transition-transform duration-300 md:relative md:translate-x-0
+        ${sidebarOpen ? "translate-x-0" : "-translate-x-full"}
+      `}>
+        <div className="flex items-center justify-between p-4 border-b border-slate-800">
+          <div className="flex items-center gap-2">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600 text-white font-bold">
+              <Sparkles className="h-4 w-4" />
+            </div>
+            <span className="font-semibold text-lg tracking-tight">Neon AI Chat</span>
+          </div>
+          <button 
+            onClick={() => setSidebarOpen(false)}
+            className="md:hidden text-slate-400 hover:text-white"
+          >
+            <X className="h-5 w-5" />
+          </button>
         </div>
-        <div>
-          <h1 className="text-xl font-bold text-white">Welcome, {user.name || user.email.split("@")[0]}!</h1>
-          <p className="text-slate-400 text-sm mt-1">{user.email}</p>
+
+        <div className="p-3">
+          <button
+            onClick={() => {
+              createNewThread();
+              setSidebarOpen(false);
+            }}
+            className="w-full flex items-center gap-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 py-2.5 px-4 text-sm font-medium text-white shadow-lg shadow-indigo-600/20 transition-all"
+          >
+            <MessageSquarePlus className="h-4 w-4" />
+            <span>New Chat</span>
+          </button>
         </div>
-        <button
-          onClick={handleSignOut}
-          disabled={loading}
-          className="w-full flex items-center justify-center gap-2 py-3 bg-red-600/20 hover:bg-red-600/30 border border-red-500/30 text-red-300 font-medium rounded-lg transition-colors text-sm"
-        >
-          <LogOut className="w-4 h-4" />
-          {loading ? "Signing Out..." : "Sign Out"}
-        </button>
-      </div>
+
+        <div className="flex-1 overflow-y-auto px-3 py-2 space-y-1">
+          <div className="px-3 py-1 text-xs font-semibold uppercase tracking-wider text-slate-500">
+            Conversations
+          </div>
+
+          {threads.length === 0 ? (
+            <div className="px-3 py-4 text-sm text-slate-500 text-center">No conversations yet</div>
+          ) : (
+            threads.map((t) => (
+              <button
+                key={t.id}
+                onClick={() => {
+                  setCurrentThreadId(t.id);
+                  setSidebarOpen(false);
+                }}
+                className={`w-full flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-all text-left truncate ${
+                  currentThreadId === t.id
+                    ? "bg-slate-800 text-white border border-slate-700/50"
+                    : "text-slate-400 hover:bg-slate-800/50 hover:text-slate-200"
+                }`}
+              >
+                <Globe className="h-4 w-4 shrink-0 text-indigo-400" />
+                <span className="truncate">{t.title}</span>
+              </button>
+            ))
+          )}
+        </div>
+
+
+        <div className="p-4 border-t border-slate-800 bg-slate-900/50">
+          <div className="flex items-center justify-between mb-3">
+            <div className="flex items-center gap-3 truncate">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-slate-800 border border-slate-700 text-indigo-400">
+                <User className="h-4 w-4" />
+              </div>
+              <div className="truncate">
+                <p className="text-sm font-medium text-white truncate">{session.user.name || "User"}</p>
+                <p className="text-xs text-slate-400 truncate">{session.user.email}</p>
+              </div>
+            </div>
+          </div>
+          <button
+            onClick={handleSignOut}
+            className="w-full flex items-center justify-center gap-2 rounded-xl bg-slate-800 hover:bg-rose-500/10 hover:border-rose-500/30 hover:text-rose-400 py-2 px-3 text-sm font-medium text-slate-300 border border-slate-700/60 transition-all"
+          >
+            <LogOut className="h-4 w-4" />
+            <span>Sign Out</span>
+          </button>
+        </div>
+      </aside>
+
+      <main className="flex-1 flex flex-col min-w-0 bg-slate-950">
+        <header className="h-16 border-b border-slate-800 bg-slate-900/40 backdrop-blur flex items-center justify-between px-4 md:px-6">
+          <div className="flex items-center gap-3">
+            <button
+              onClick={() => setSidebarOpen(true)}
+              className="md:hidden text-slate-400 hover:text-white"
+            >
+              <Menu className="h-6 w-6" />
+            </button>
+            <h1 className="text-base font-semibold text-white flex items-center gap-2">
+              <Sparkles className="h-4 w-4 text-indigo-400" />
+              <span>Gemini 3.8 Flash Assistant</span>
+            </h1>
+          </div>
+          <div className="text-xs text-slate-400 bg-slate-900 px-3 py-1.5 rounded-full border border-slate-800">
+            Limit: <span className="text-indigo-400 font-medium">20 req/day</span>
+          </div>
+        </header>
+
+
+        <div className="flex-1 overflow-y-auto p-4 md:p-6 space-y-6">
+          {messages.length === 0 ? (
+            <div className="h-full flex flex-col items-center justify-center text-center max-w-md mx-auto space-y-4">
+              <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-indigo-600/10 border border-indigo-500/20 text-indigo-400">
+                <Sparkles className="h-8 w-8" />
+              </div>
+              <h3 className="text-xl font-bold text-white">How can I help you today?</h3>
+              <p className="text-sm text-slate-400">
+                Ask questions or paste public URLs for me to fetch and summarize with citations!
+              </p>
+            </div>
+          ) : (
+            messages.map((m) => (
+              <div
+                key={m.id}
+                className={`flex items-start gap-4 ${
+                  m.role === "user" ? "flex-row-reverse" : "flex-row"
+                }`}
+              >
+                <div
+                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl font-bold ${
+                    m.role === "user"
+                      ? "bg-indigo-600 text-white shadow-lg shadow-indigo-600/20"
+                      : "bg-slate-800 border border-slate-700 text-indigo-400"
+                  }`}
+                >
+                  {m.role === "user" ? <User className="h-4 w-4" /> : <Bot className="h-4 w-4" />}
+                </div>
+
+
+                <div
+                  className={`max-w-[80%] md:max-w-[70%] rounded-2xl px-5 py-3.5 text-sm leading-relaxed shadow-sm ${
+                    m.role === "user"
+                      ? "bg-indigo-600 text-white rounded-tr-none"
+                      : "bg-slate-900 border border-slate-800 text-slate-100 rounded-tl-none"
+                  }`}
+                >
+                  <div className="whitespace-pre-wrap">{m.content}</div>
+                  {m.toolInvocations && m.toolInvocations.map((toolInvocation: { toolCallId: string; toolName: string; state: string; result?: { url?: string } }) => {
+                    const { toolCallId, toolName, state, result } = toolInvocation;
+                    if (state === "result" && toolName === "fetchUrl" && result?.url) {
+                      return (
+                        <div key={toolCallId} className="mt-3 pt-3 border-t border-slate-800/80 text-xs text-indigo-300 flex items-center gap-1.5">
+                          <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                          <span className="font-semibold">Cited Source:</span>
+                          <a href={result.url} target="_blank" rel="noreferrer" className="underline hover:text-indigo-200 truncate">
+                            {result.url}
+                          </a>
+                        </div>
+                      );
+                    }
+                    return null;
+                  })}
+                </div>
+              </div>
+            ))
+          )}
+
+          {isLoading && messages[messages.length - 1]?.role === "user" && (
+            <div className="flex items-start gap-4">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-800 border border-slate-700 text-indigo-400">
+                <Bot className="h-4 w-4" />
+              </div>
+              <div className="rounded-2xl rounded-tl-none bg-slate-900 border border-slate-800 px-5 py-4 text-sm text-slate-400 flex items-center gap-3">
+                <Loader2 className="h-4 w-4 animate-spin text-indigo-400" />
+                <span>Thinking & analyzing URLs...</span>
+              </div>
+            </div>
+          )}
+
+          <div ref={messagesEndRef} />
+        </div>
+
+        <div className="p-4 md:p-6 border-t border-slate-800 bg-slate-900/40 backdrop-blur">
+          <form onSubmit={handleSubmit} className="flex items-center gap-3 max-w-4l mx-auto">
+            <input
+              type="text"
+              value={input}
+              onChange={handleInputChange}
+              placeholder="Type your message or include a public URL..."
+              className="flex-1 rounded-2xl bg-slate-900 border border-slate-800 px-5 py-3.5 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 shadow-inner"
+            />
+            <button
+              type="submit"
+              disabled={isLoading || !input.trim()}
+              className="flex items-center justify-center rounded-2xl bg-indigo-600 px-5 py-3.5 text-sm font-semibold text-white shadow-lg shadow-indigo-600/30 hover:bg-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-50 transition-all"
+            >
+              <Send className="h-5 w-5" />
+            </button>
+          </form>
+        </div>
+      </main>
     </div>
   );
 }
-
-
 

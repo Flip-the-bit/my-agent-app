@@ -1,135 +1,183 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { authClient } from "@/lib/auth/client";
+import { Loader2, Lock, Mail, User, AlertCircle, ArrowRight } from "lucide-react";
 
 export default function LoginPage() {
-  const [isSignUp, setIsSignUp] = useState(false);
+  const { data: session, isPending } = authClient.useSession();
+  const [tab, setTab] = useState<"signin" | "signup">("signin");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
-  const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isPending && session?.user) {
+      window.location.replace("/dashboard");
+    }
+  }, [session, isPending]);
+
+  const handleEmailChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const val = e.target.value;
+    setEmail(val);
+    if (!name && val.includes("@")) {
+      const prefix = val.split("@")[0];
+      if (prefix) setName(prefix);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError("");
     setLoading(true);
-
+    setError(null);
     try {
-      if (isSignUp) {
-        const result = await authClient.signUp.email({
-          email,
-          password,
-          name: name || email.split("@")[0],
-        });
-        if (result.error) {
-          setError(result.error.message || "Sign up failed");
-        } else {
-          window.location.href = "/dashboard";
+      if (tab === "signin") {
+        const { error: err } = await authClient.signIn.email({ email, password });
+        if (err) {
+          setError(err.message || "Failed to sign in");
+          setLoading(false);
+          return;
         }
       } else {
-        const result = await authClient.signIn.email({
-          email,
-          password,
-        });
-        if (result.error) {
-          setError(result.error.message || "Sign in failed");
-        } else {
-          window.location.href = "/dashboard";
+        const finalName = name.trim() || email.split("@")[0] || "User";
+        const { error: err } = await authClient.signUp.email({ email, password, name: finalName });
+        if (err) {
+          setError(err.message || "Failed to sign up");
+          setLoading(false);
+          return;
         }
       }
-    } catch (err: any) {
-      setError(err?.message || "Authentication error");
-    } finally {
+      window.location.replace("/dashboard");
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "An unexpected error occurred";
+      setError(message);
       setLoading(false);
     }
   };
 
+  if (isPending) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-950">
+        <Loader2 className="h-8 w-8 animate-spin text-indigo-500" />
+      </div>
+    );
+  }
+
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-indigo-950 flex items-center justify-center p-4">
-      <div className="max-w-md w-full bg-slate-900/80 backdrop-blur-xl border border-slate-800 rounded-2xl shadow-2xl p-8">
-        <div className="text-center mb-8">
-          <div className="inline-flex items-center justify-center w-14 h-14 rounded-xl bg-indigo-600/20 border border-indigo-500/30 text-indigo-400 mb-4 font-bold text-2xl">
-            ⚡
-          </div>
-          <h1 className="text-2xl font-bold text-white">
-            {isSignUp ? "Create an Account" : "Welcome Back"}
-          </h1>
-          <p className="text-slate-400 text-sm mt-1">
-            Neon OpenNext AI Agent Assistant
+    <div className="flex min-h-screen items-center justify-center bg-slate-950 px-4 py-12">
+      <div className="w-full max-w-md space-y-8 rounded-2xl bg-slate-900 p-8 shadow-2xl border border-slate-800">
+        <div className="text-center">
+          <h2 className="text-3xl font-bold tracking-tight text-white">
+            {tab === "signin" ? "Welcome back" : "Create an account"}
+          </h2>
+          <p className="mt-2 text-sm text-slate-400">
+            {tab === "signin"
+              ? "Sign in to access your AI chat assistant"
+              : "Get started with 20 free requests per day"}
           </p>
         </div>
 
+        <div className="flex rounded-xl bg-slate-950 p-1 border border-slate-800">
+          <button
+            type="button"
+            onClick={() => { setTab("signin"); setError(null); }}
+            className={`flex-1 rounded-lg py-2.5 text-sm font-medium transition-all ${
+              tab === "signin" ? "bg-indigo-600 text-white shadow-lg" : "text-slate-400 hover:text-white"
+            }`}
+          >
+            Sign In
+          </button>
+          <button
+            type="button"
+            onClick={() => { setTab("signup"); setError(null); }}
+            className={`flex-1 rounded-lg py-2.5 text-sm font-medium transition-all ${
+              tab === "signup" ? "bg-indigo-600 text-white shadow-lg" : "text-slate-400 hover:text-white"
+            }`}
+          >
+            Sign Up
+          </button>
+        </div>
+
+
         {error && (
-          <div className="mb-6 p-3 bg-red-950/50 border border-red-500/30 rounded-lg text-red-300 text-sm text-center">
-            {error}
+          <div className="flex items-center gap-3 rounded-xl bg-rose-500/10 p-4 border border-rose-500/20 text-rose-400 text-sm">
+            <AlertCircle className="h-5 w-5 shrink-0" />
+            <span>{error}</span>
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-4">
-          {isSignUp && (
+        <form className="mt-8 space-y-5" onSubmit={handleSubmit}>
+          {tab === "signup" && (
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
-                Name
-              </label>
-              <input
-                type="text"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                className="w-full px-4 py-2.5 bg-slate-950 border border-slate-800 rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500 transition-colors text-sm"
-                placeholder="Your Name"
-              />
+              <label className="block text-xs font-medium uppercase tracking-wider text-slate-400 mb-2">Name</label>
+              <div className="relative">
+                <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3 text-slate-500">
+                  <User className="h-5 w-5" />
+                </div>
+                <input
+                  type="text"
+                  required
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="Your Name"
+                  className="w-full rounded-xl bg-slate-950 border border-slate-800 py-3 pl-10 pr-4 text-white placeholder-slate-600 focus:border-indigo-500 focus:outline-none focus&ring=1 focus:ring-indigo-500 text-sm"
+                />
+              </div>
             </div>
           )}
 
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1">
-              Email Address
-            </label>
-            <input
-              type="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              className="w-full px-4 py-2.5 bg-slate-950 border border-slate-800 rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500 transition-colors text-sm"
-              placeholder="you@example.com"
-            />
+            <label className="block text-xs font-medium uppercase tracking-wider text-slate-400 mb-2">Email Address</label>
+            <div className="relative">
+              <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3 text-slate-500">
+                <Mail className="h-5 w-5" />
+              </div>
+              <input
+                type="email"
+                required
+                value={email}
+                onChange={handleEmailChange}
+                placeholder="you@example.com"
+                className="w-full max-w-md rounded-xl bg-slate-950 border border-slate-800 py-3 pl-10 pr-4 text-white placeholder-slate-600 focus:border-indigo-500 focus:outline-none focus:ring-1 focus&ring-indigo-500 text-sm"
+              />
+            </div>
           </div>
 
+
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1">
-              Password
-            </label>
-            <input
-              type="password"
-              required
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="w-full px-4 py-2.5 bg-slate-950 border border-slate-800 rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500 transition-colors text-sm"
-              placeholder="••••••••"
-            />
+            <label className="block text-xs font-medium uppercase tracking-wider text-slate-400 mb-2">Password</label>
+            <div className="relative">
+              <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3 text-slate-500">
+                <Lock className="h-5 w-5" />
+              </div>
+              <input
+                type="password"
+                required
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="•••••••"
+                className="w-full rounded-xl bg-slate-950 border border-slate-800 py-3 pl-10 pr-4 text-white placeholder-slate-600 focus:border-indigo-500 focus:outline-none focus&ring=1 focus:ring-indigo-500 text-sm"
+              />
+            </div>
           </div>
 
           <button
             type="submit"
             disabled={loading}
-            className="w-full py-3 bg-indigo-600 hover:bg-indigo-500 text-white font-medium rounded-lg transition-colors shadow-lg shadow-indigo-600/30 text-sm disabled:opacity-50"
+            className="w-full flex items-center justify-center gap-2 rounded-xl bg-indigo-600 py-3.5 px-4 text-sm font-semibold text-white shadow-lg shadow-indigo-600/30 hover:bg-indigo-500 focus&outline-none focus:ring-2 focus:ring-indigo-500 focus&ring-offset-2 focus:ring-offset-slate-900 disabled:opacity-50 transition-all"
           >
-            {loading ? "Processing..." : isSignUp ? "Sign Up" : "Sign In"}
+            {loading ? (
+              <Loader2 className="h-5 w-5 animate-spin" />
+            ) : (
+              <>
+                <span>{tab === "signin" ? "Sign In" : "Create Account"}</span>
+                <ArrowRight className="h-4 w-4" />
+              </>
+            )}
           </button>
         </form>
-
-        <div className="mt-6 text-center">
-          <button
-            onClick={() => setIsSignUp(!isSignUp)}
-            className="text-xs text-indigo-400 hover:text-indigo-300 transition-colors"
-          >
-            {isSignUp
-              ? "Already have an account? Sign In"
-              : "Don't have an account? Sign Up"}
-          </button>
-        </div>
       </div>
     </div>
   );
