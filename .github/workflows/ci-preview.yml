@@ -13,7 +13,7 @@ jobs:
         with:
           node-version: '22'
           cache: 'npm'
-      - run: npm ci && npm run lint && npx tsc --noEmit
+      - run: npm ci && npm run lint && npx next typegen && npx tsc --noEmit
 
       - uses: actions/setup-python@v5
         with:

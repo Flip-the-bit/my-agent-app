@@ -6,8 +6,9 @@ export async function GET(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const session = (await auth.getSession()) as { user?: { id: string } } | null;
-  if (!session?.user) {
+  const { data: session } = await auth.getSession();
+  const user = session?.user;
+  if (!user?.id) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -15,7 +16,7 @@ export async function GET(
   await ensureTables();
 
   const threads = await sql`
-    SELECT id FROM threads WHERE id = ${threadId} AND user_id = ${session.user.id}
+    SELECT id FROM threads WHERE id = ${threadId} AND user_id = ${user.id}
   `;
   if (threads.length === 0) {
     return NextResponse.json({ error: "Not found" }, { status: 404 });

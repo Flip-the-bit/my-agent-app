@@ -3,13 +3,14 @@ import { sql, ensureTables } from "@/lib/db";
 import { auth } from "@/lib/auth/server";
 
 export async function GET(request: Request) {
-  const session = (await auth.getSession()) as { user?: { id: string; email?: string } } | null;
-  if (!session?.user) {
+  const { data: session } = await auth.getSession();
+  const user = session?.user;
+  if (!user?.id) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
   await ensureTables();
-  const userId = session.user.id;
+  const userId = user.id;
   const url = new URL(request.url);
   const threadId = url.searchParams.get("threadId");
 
@@ -41,8 +42,9 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const session = (await auth.getSession()) as { user?: { id: string } } | null;
-  if (!session?.user) {
+  const { data: session } = await auth.getSession();
+  const user = session?.user;
+  if (!user?.id) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -50,7 +52,7 @@ export async function POST(request: Request) {
   const body = await request.json().catch(() => ({}));
   const threadId = crypto.randomUUID();
   const title = (body as { title?: string }).title || "New Conversation";
-  const userId = session.user.id;
+  const userId = user.id;
 
   await sql`
     INSERT INTO threads (id, user_id, title) 
@@ -61,8 +63,9 @@ export async function POST(request: Request) {
 }
 
 export async function DELETE(request: Request) {
-  const session = (await auth.getSession()) as { user?: { id: string } } | null;
-  if (!session?.user) {
+  const { data: session } = await auth.getSession();
+  const user = session?.user;
+  if (!user?.id) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -73,7 +76,7 @@ export async function DELETE(request: Request) {
     return NextResponse.json({ error: "Thread ID required" }, { status: 400 });
   }
 
-  const userId = session.user.id;
+  const userId = user.id;
   const threads = await sql`
     SELECT id FROM threads WHERE id = ${threadId} AND user_id = ${userId}
   `;
