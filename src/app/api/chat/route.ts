@@ -32,9 +32,9 @@ export async function POST(request: Request) {
   const currentCount = usageResult.length > 0 ? usageResult[0].request_count : 0;
   console.log('[API/CHAT] Daily usage count:', currentCount);
 
-  if (currentCount >= 20) {
+  if (currentCount >= 50) {
     return NextResponse.json(
-      { error: 'Daily request limit of 20 reached.' },
+      { error: 'Daily request limit of 50 reached.' },
       { status: 429 }
     );
   }

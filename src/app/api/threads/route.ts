@@ -14,6 +14,12 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const threadId = url.searchParams.get("threadId");
 
+  const usageResult = await sql`
+    SELECT request_count FROM daily_usage WHERE user_id = ${userId} AND usage_date = CURRENT_DATE
+  `;
+  const used = usageResult.length > 0 ? usageResult[0].request_count : 0;
+  const dailyUsage = { used, limit: 50 };
+
   if (threadId) {
     const threads = await sql`
       SELECT id FROM threads WHERE id = ${threadId} AND user_id = ${userId}
@@ -28,7 +34,7 @@ export async function GET(request: Request) {
       WHERE thread_id = ${threadId} 
       ORDER BY created_at ASC
     `;
-    return NextResponse.json({ messages });
+    return NextResponse.json({ messages, dailyUsage });
   }
 
   const threads = await sql`
@@ -38,7 +44,7 @@ export async function GET(request: Request) {
     ORDER BY created_at DESC
   `;
 
-  return NextResponse.json({ threads });
+  return NextResponse.json({ threads, dailyUsage });
 }
 
 export async function POST(request: Request) {

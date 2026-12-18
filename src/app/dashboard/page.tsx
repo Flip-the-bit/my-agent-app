@@ -28,10 +28,23 @@ export default function DashboardPage() {
   const [currentThreadId, setCurrentThreadId] = useState<string | null>(null);
   const [loadingThreads, setLoadingThreads] = useState(true);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [dailyUsage, setDailyUsage] = useState<{ used: number; limit: number } | null>(null);
 
   const [messages, setMessages] = useState<Array<{ id: string; role: string; content: string; toolInvocations?: Array<{ toolCallId: string; toolName: string; state: string; result?: { url?: string } }> }>>([]);
   const [input, setInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
+
+  const fetchUsage = async () => {
+    try {
+      const res = await fetch("/api/usage");
+      if (res.ok) {
+        const data = await res.json();
+        setDailyUsage(data);
+      }
+    } catch (err) {
+      console.error("Failed to fetch usage", err);
+    }
+  };
 
   useEffect(() => {
     if (!isPending && !session?.user) {
@@ -51,6 +64,7 @@ export default function DashboardPage() {
         setThreads((prev) => [newThread, ...prev]);
         setCurrentThreadId(newThread.id);
         setMessages([]);
+        fetchUsage();
       }
     } catch (err) {
       console.error("Failed to create thread", err);
@@ -66,6 +80,9 @@ export default function DashboardPage() {
           if (!active) return;
           const ths = data.threads || [];
           setThreads(ths);
+          if (data.dailyUsage) {
+            setDailyUsage(data.dailyUsage);
+          }
           if (ths.length > 0 && !currentThreadId) {
             setCurrentThreadId(ths[0].id);
           } else if (ths.length === 0 && !currentThreadId) {
@@ -80,6 +97,7 @@ export default function DashboardPage() {
                   setThreads((prev) => [newT, ...prev]);
                   setCurrentThreadId(newT.id);
                   setMessages([]);
+                  fetchUsage();
                 }
               })
               .catch((e) => console.error("Failed to create thread", e));
@@ -157,6 +175,7 @@ export default function DashboardPage() {
       ]);
     } finally {
       setIsLoading(false);
+      fetchUsage();
     }
   };
 
@@ -291,7 +310,13 @@ export default function DashboardPage() {
             </h1>
           </div>
           <div className="text-xs text-slate-400 bg-slate-900 px-3 py-1.5 rounded-full border border-slate-800">
-            Limit: <span className="text-indigo-400 font-medium">20 req/day</span>
+            {dailyUsage ? (
+              <span>
+                <span className="text-indigo-400 font-medium">{Math.max(0, 50 - dailyUsage.used)} / 50 remaining today</span>
+              </span>
+            ) : (
+              <span>Limit: <span className="text-indigo-400 font-medium">50 req/day</span></span>
+            )}
           </div>
         </header>
 
