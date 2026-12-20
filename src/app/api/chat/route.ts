@@ -132,7 +132,7 @@ export async function POST(request: Request) {
     const result = await streamText({
       model: google('gemini-3.5-flash-lite'),
       messages,
-      system: 'You are a helpful AI assistant. When you use the fetchUrl tool to retrieve content from a URL, always synthesize the information and write a clear, thorough, and helpful final text answer to the user.',
+      system: 'You are a helpful AI assistant. When you use the fetchUrl tool to retrieve content from a URL, always synthesize the information and write a clear, thorough, and helpful final text answer to the user. Whenever a user asks for a map or location view of a place, output a fenced code block with language "map" containing valid JSON: `{"lat": number, "lng": number, "label": "Place Name"}` in addition to a short helpful description.',
       tools: { fetchUrl: fetchUrlTool },
       stopWhen: stepCountIs(5),
       onStepFinish: (step) => {

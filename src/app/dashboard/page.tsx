@@ -2,6 +2,8 @@
 
 import { useState, useEffect, useRef } from "react";
 import { authClient } from "@/lib/auth/client";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import {
   MessageSquarePlus,
   Send,
@@ -126,6 +128,106 @@ export default function DashboardPage() {
       }
     } catch (err) {
       console.error("Failed to save prompt", err);
+    }
+  };
+
+  const markdownComponents = {
+    code({ inline, className, children, ...props }: { inline?: boolean; className?: string; children?: React.ReactNode; [key: string]: unknown }) {
+      const match = /language-map/.exec(className || "");
+      if (!inline && match) {
+        const codeContent = String(children).replace(/\n$/, "");
+        try {
+          const parsed = JSON.parse(codeContent);
+          if (parsed && typeof parsed.lat === "number" && typeof parsed.lng === "number") {
+            const { lat, lng, label } = parsed;
+            const bbox = `${lng - 0.02},${lat - 0.015},${lng + 0.02},${lat + 0.015}`;
+            const mapUrl = `https://www.openstreetmap.org/export/embed.html?bbox=${bbox}&layer=mapnik&marker=${lat},${lng}`;
+            const fullMapUrl = `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lng}#map=14/${lat}/${lng}`;
+            return (
+              <div className="my-3 overflow-hidden rounded-xl border border-slate-700/80 bg-slate-950 shadow-md">
+                <div className="flex items-center justify-between bg-slate-900 px-3.5 py-2 border-b border-slate-800 text-xs font-medium text-slate-200">
+                  <div className="flex items-center gap-2 truncate">
+                    <Globe className="h-3.5 w-3.5 text-indigo-400 shrink-0" />
+                    <span className="truncate">{label || "Interactive Map"}</span>
+                  </div>
+                  <a
+                    href={fullMapUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-indigo-400 hover:text-indigo-300 underline shrink-0 ml-2"
+                  >
+                    Open Map ↗
+                  </a>
+                </div>
+                <div className="h-64 w-full relative">
+                  <iframe
+                    title={label || "Location Map"}
+                    src={mapUrl}
+                    className="w-full h-full border-0"
+                    loading="lazy"
+                  />
+                </div>
+              </div>
+            );
+          }
+        } catch {
+          // Incomplete JSON during streaming
+        }
+      }
+
+      if (!inline) {
+        return (
+          <pre className="my-2 rounded-xl bg-slate-950 p-3.5 font-mono text-xs text-slate-200 overflow-x-auto border border-slate-800">
+            <code className={className} {...props}>
+              {children}
+            </code>
+          </pre>
+        );
+      }
+
+      return (
+        <code className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-xs text-indigo-200" {...props}>
+          {children}
+        </code>
+      );
+    },
+    table({ children }: { children?: React.ReactNode }) {
+      return (
+        <div className="my-3 overflow-x-auto rounded-xl border border-slate-800">
+          <table className="w-full border-collapse text-left text-sm">{children}</table>
+        </div>
+      );
+    },
+    thead({ children }: { children?: React.ReactNode }) {
+      return <thead className="bg-slate-900/80 text-xs uppercase tracking-wider text-slate-300 border-b border-slate-800">{children}</thead>;
+    },
+    tbody({ children }: { children?: React.ReactNode }) {
+      return <tbody className="divide-y divide-slate-800/60 bg-slate-950/40">{children}</tbody>;
+    },
+    tr({ children }: { children?: React.ReactNode }) {
+      return <tr className="hover:bg-slate-800/30 transition-colors">{children}</tr>;
+    },
+    th({ children }: { children?: React.ReactNode }) {
+      return <th className="px-4 py-3 font-semibold text-slate-200">{children}</th>;
+    },
+    td({ children }: { children?: React.ReactNode }) {
+      return <td className="px-4 py-3 text-slate-300">{children}</td>;
+    },
+    a({ href, children }: { href?: string; children?: React.ReactNode }) {
+      return (
+        <a href={href} target="_blank" rel="noreferrer" className="text-indigo-400 hover:text-indigo-300 underline font-medium">
+          {children}
+        </a>
+      );
+    },
+    ul({ children }: { children?: React.ReactNode }) {
+      return <ul className="list-disc pl-5 my-2 space-y-1">{children}</ul>;
+    },
+    ol({ children }: { children?: React.ReactNode }) {
+      return <ol className="list-decimal pl-5 my-2 space-y-1">{children}</ol>;
+    },
+    li({ children }: { children?: React.ReactNode }) {
+      return <li className="text-slate-200">{children}</li>;
     }
   };
 
@@ -546,7 +648,16 @@ export default function DashboardPage() {
                       : "bg-slate-900 border border-slate-800 text-slate-100 rounded-tl-none"
                   }`}
                 >
-                  <div className="whitespace-pre-wrap">{m.content}</div>
+                  {m.role === "user" ? (
+                    <div className="whitespace-pre-wrap">{m.content}</div>
+                  ) : (
+                    <div className="prose prose-invert max-w-none text-sm">
+                      {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
+                      <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents as any}>
+                        {m.content}
+                      </ReactMarkdown>
+                    </div>
+                  )}
                   {m.toolInvocations && m.toolInvocations.map((toolInvocation: { toolCallId: string; toolName: string; state: string; result?: { url?: string } }) => {
                     const { toolCallId, toolName, state, result } = toolInvocation;
                     if (state === "result" && toolName === "fetchUrl" && result?.url) {
