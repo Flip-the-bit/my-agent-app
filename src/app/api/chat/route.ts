@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { sql, ensureTables } from '@/lib/db';
 import { auth } from '@/lib/auth/server';
-import { streamText, stepCountIs, tool } from 'ai';
+import { streamText, generateText, stepCountIs, tool } from 'ai';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { z } from 'zod';
 
@@ -46,14 +46,12 @@ export async function POST(request: Request) {
   }
 
   const existingThread = await sql`
-    SELECT id FROM threads WHERE id = ${threadId} AND user_id = ${userId}
+    SELECT id, title FROM threads WHERE id = ${threadId} AND user_id = ${userId}
   `;
 
   if (existingThread.length === 0) {
-    const latestUserText = messages[messages.length - 1]?.content || 'Chat';
-    const title = typeof latestUserText === 'string' ? latestUserText.slice(0, 30) : 'New Conversation';
     await sql`
-      INSERT INTO threads (id, user_id, title) VALUES (${threadId}, ${userId}, ${title})
+      INSERT INTO threads (id, user_id, title) VALUES (${threadId}, ${userId}, 'New Conversation')
     `;
     console.log('[API/CHAT] Created thread:', threadId);
   }
@@ -64,6 +62,29 @@ export async function POST(request: Request) {
     await sql`
       INSERT INTO messages (id, thread_id, role, content, sources) VALUES (${userMsgId}, ${threadId}, 'user', ${latestMessage.content}, ${JSON.stringify([])})
     `;
+
+    const threadRecord = await sql`
+      SELECT title FROM threads WHERE id = ${threadId} AND user_id = ${userId}
+    `;
+    const currentTitle = threadRecord.length > 0 ? threadRecord[0].title : 'New Conversation';
+    if (!currentTitle || currentTitle === 'New Conversation') {
+      const userPrompt = latestMessage.content;
+      let newTitle = typeof userPrompt === 'string' ? userPrompt.slice(0, 40) : 'New Conversation';
+      try {
+        const { text: generatedText } = await generateText({
+          model: google('gemini-3.5-flash-lite'),
+          prompt: `Generate a concise 3-to-5 word title (no quotes, no punctuation, no intro) summarizing this user prompt: "${userPrompt}"`,
+        });
+        if (generatedText && generatedText.trim()) {
+          newTitle = generatedText.trim().replace(/['".,\/#!$%\^&\*;:{}=\-_`~()]/g, '').slice(0, 50);
+        }
+      } catch (err) {
+        console.error('[API/CHAT] Failed to generate AI title, falling back:', err);
+      }
+      await sql`
+        UPDATE threads SET title = ${newTitle} WHERE id = ${threadId} AND user_id = ${userId}
+      `;
+    }
   }
 
   if (usageResult.length === 0) {

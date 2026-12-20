@@ -14,7 +14,8 @@ import {
   Sparkles,
   Menu,
   X,
-  Trash2
+  Trash2,
+  Pencil
 } from "lucide-react";
 
 interface Thread {
@@ -69,6 +70,21 @@ export default function DashboardPage() {
       }
     } catch (err) {
       console.error("Failed to create thread", err);
+    }
+  };
+
+  const fetchThreads = async () => {
+    try {
+      const res = await fetch("/api/threads");
+      if (res.ok) {
+        const data = await res.json();
+        setThreads(data.threads || []);
+        if (data.dailyUsage) {
+          setDailyUsage(data.dailyUsage);
+        }
+      }
+    } catch (err) {
+      console.error("Failed to fetch threads", err);
     }
   };
 
@@ -198,6 +214,7 @@ export default function DashboardPage() {
     } finally {
       setIsLoading(false);
       fetchUsage();
+      fetchThreads();
     }
   };
 
@@ -292,31 +309,59 @@ export default function DashboardPage() {
                   <Globe className="h-4 w-4 shrink-0 text-indigo-400" />
                   <span className="truncate">{t.title}</span>
                 </div>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (window.confirm("Delete this conversation permanently?")) {
-                      fetch(`/api/threads/${t.id}`, {
-                        method: "DELETE",
-                      })
-                        .then((res) => {
-                          if (res.ok) {
-                            setThreads((prev) => prev.filter((item) => item.id !== t.id));
-                            if (currentThreadId === t.id) {
-                              setCurrentThreadId(null);
-                              setMessages([]);
-                            }
-                          }
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const newTitle = window.prompt("Rename conversation:", t.title);
+                      if (newTitle && newTitle.trim()) {
+                        fetch(`/api/threads/${t.id}`, {
+                          method: "PATCH",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({ title: newTitle.trim() }),
                         })
-                        .catch((err) => console.error("Failed to delete thread", err));
-                    }
-                  }}
-                  className="opacity-0 group-hover:opacity-100 p-1 text-slate-400 hover:text-rose-400 transition-all rounded shrink-0"
-                  title="Delete conversation"
-                >
-                  <Trash2 className="h-4 w-4" />
-                </button>
+                          .then((res) => {
+                            if (res.ok) {
+                              setThreads((prev) =>
+                                prev.map((item) => (item.id === t.id ? { ...item, title: newTitle.trim() } : item))
+                              );
+                            }
+                          })
+                          .catch((err) => console.error("Failed to rename thread", err));
+                      }
+                    }}
+                    className="opacity-0 group-hover:opacity-100 p-1 text-slate-400 hover:text-indigo-400 transition-all rounded"
+                    title="Rename conversation"
+                  >
+                    <Pencil className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (window.confirm("Delete this conversation permanently?")) {
+                        fetch(`/api/threads/${t.id}`, {
+                          method: "DELETE",
+                        })
+                          .then((res) => {
+                            if (res.ok) {
+                              setThreads((prev) => prev.filter((item) => item.id !== t.id));
+                              if (currentThreadId === t.id) {
+                                setCurrentThreadId(null);
+                                setMessages([]);
+                              }
+                            }
+                          })
+                          .catch((err) => console.error("Failed to delete thread", err));
+                      }
+                    }}
+                    className="opacity-0 group-hover:opacity-100 p-1 text-slate-400 hover:text-rose-400 transition-all rounded"
+                    title="Delete conversation"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
               </div>
             ))
           )}
