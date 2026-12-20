@@ -31,4 +31,15 @@ export async function ensureTables() {
       PRIMARY KEY (user_id, usage_date)
     );
   `;
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS saved_prompts (
+      id SERIAL PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      prompt_text TEXT NOT NULL,
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    );
+  `;
 }

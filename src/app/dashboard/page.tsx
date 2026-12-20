@@ -15,7 +15,10 @@ import {
   Menu,
   X,
   Trash2,
-  Pencil
+  Pencil,
+  BookOpen,
+  Bookmark,
+  Plus
 } from "lucide-react";
 
 interface Thread {
@@ -35,6 +38,96 @@ export default function DashboardPage() {
   const [messages, setMessages] = useState<Array<{ id: string; role: string; content: string; toolInvocations?: Array<{ toolCallId: string; toolName: string; state: string; result?: { url?: string } }> }>>([]);
   const [input, setInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
+
+  const [prompts, setPrompts] = useState<Array<{ id: number; title: string; prompt_text: string; created_at: string; updated_at: string }>>([]);
+  const [isPromptLibraryOpen, setIsPromptLibraryOpen] = useState(false);
+  const [newPromptTitle, setNewPromptTitle] = useState("");
+  const [newPromptText, setNewPromptText] = useState("");
+
+  const fetchPrompts = async () => {
+    try {
+      const res = await fetch("/api/prompts");
+      if (res.ok) {
+        const data = await res.json();
+        setPrompts(data.prompts || []);
+      }
+    } catch (err) {
+      console.error("Failed to fetch prompts", err);
+    }
+  };
+
+
+
+  const handleCreatePrompt = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newPromptTitle.trim() || !newPromptText.trim()) return;
+    try {
+      const res = await fetch("/api/prompts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: newPromptTitle.trim(), prompt_text: newPromptText.trim() }),
+      });
+      if (res.ok) {
+        const created = await res.json();
+        setPrompts((prev) => [created, ...prev]);
+        setNewPromptTitle("");
+        setNewPromptText("");
+      }
+    } catch (err) {
+      console.error("Failed to create prompt", err);
+    }
+  };
+
+  const handleRenamePrompt = async (id: number, currentTitle: string) => {
+    const updated = window.prompt("Rename prompt title:", currentTitle);
+    if (!updated || !updated.trim()) return;
+    try {
+      const res = await fetch(`/api/prompts/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: updated.trim() }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setPrompts((prev) => prev.map((p) => (p.id === id ? data : p)));
+      }
+    } catch (err) {
+      console.error("Failed to rename prompt", err);
+    }
+  };
+
+  const handleDeletePrompt = async (id: number) => {
+    if (!window.confirm("Delete this saved prompt permanently?")) return;
+    try {
+      const res = await fetch(`/api/prompts/${id}`, {
+        method: "DELETE",
+      });
+      if (res.ok) {
+        setPrompts((prev) => prev.filter((p) => p.id !== id));
+      }
+    } catch (err) {
+      console.error("Failed to delete prompt", err);
+    }
+  };
+
+  const handleSaveMessageAsPrompt = async (content: string) => {
+    const title = window.prompt("Save prompt with title:", content.slice(0, 30));
+    if (!title || !title.trim()) return;
+    try {
+      const res = await fetch("/api/prompts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: title.trim(), prompt_text: content }),
+      });
+      if (res.ok) {
+        const created = await res.json();
+        setPrompts((prev) => [created, ...prev]);
+        alert("Prompt saved to library!");
+      }
+    } catch (err) {
+      console.error("Failed to save prompt", err);
+    }
+  };
 
   const fetchUsage = async () => {
     try {
@@ -469,6 +562,19 @@ export default function DashboardPage() {
                     }
                     return null;
                   })}
+                  {m.role === "user" && (
+                    <div className="mt-2 pt-2 border-t border-indigo-500/30 flex items-center justify-end">
+                      <button
+                        type="button"
+                        onClick={() => handleSaveMessageAsPrompt(m.content)}
+                        className="flex items-center gap-1 text-[11px] text-indigo-200 hover:text-white bg-indigo-700/50 hover:bg-indigo-700 px-2 py-1 rounded-md transition-all border border-indigo-400/30"
+                        title="Save prompt to library"
+                      >
+                        <Bookmark className="h-3 w-3" />
+                        <span>Save Prompt</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
             ))
@@ -490,7 +596,19 @@ export default function DashboardPage() {
         </div>
 
         <div className="p-4 md:p-6 border-t border-slate-800 bg-slate-900/40 backdrop-blur">
-          <form onSubmit={handleSubmit} className="flex items-center gap-3 max-w-4l mx-auto">
+          <form onSubmit={handleSubmit} className="flex items-center gap-3 max-w-4xl mx-auto">
+            <button
+              type="button"
+              onClick={() => {
+                setIsPromptLibraryOpen(true);
+                fetchPrompts();
+              }}
+              className="flex items-center gap-2 rounded-2xl bg-slate-900 border border-slate-800 px-4 py-3.5 text-sm font-medium text-slate-300 hover:text-white hover:bg-slate-800 transition-all shrink-0 shadow-inner"
+              title="Open Prompt Library"
+            >
+              <BookOpen className="h-4 w-4 text-indigo-400" />
+              <span className="hidden sm:inline">Prompts</span>
+            </button>
             <input
               type="text"
               value={input}
@@ -508,6 +626,108 @@ export default function DashboardPage() {
           </form>
         </div>
       </main>
+
+      {isPromptLibraryOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-2xl max-h-[85vh] flex flex-col shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+            <div className="flex items-center justify-between p-4 border-b border-slate-800">
+              <div className="flex items-center gap-2">
+                <BookOpen className="h-5 w-5 text-indigo-400" />
+                <h2 className="text-lg font-bold text-white">Prompt Library</h2>
+              </div>
+              <button
+                onClick={() => setIsPromptLibraryOpen(false)}
+                className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="p-4 border-b border-slate-800 bg-slate-950/40">
+              <form onSubmit={handleCreatePrompt} className="space-y-3">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">Save New Prompt</h3>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <input
+                    type="text"
+                    value={newPromptTitle}
+                    onChange={(e) => setNewPromptTitle(e.target.value)}
+                    placeholder="Prompt Title..."
+                    className="rounded-xl bg-slate-900 border border-slate-800 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+                  />
+                  <input
+                    type="text"
+                    value={newPromptText}
+                    onChange={(e) => setNewPromptText(e.target.value)}
+                    placeholder="Prompt instructions / text..."
+                    className="sm:col-span-2 rounded-xl bg-slate-900 border border-slate-800 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+                  />
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={!newPromptTitle.trim() || !newPromptText.trim()}
+                    className="flex items-center gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 px-4 py-2 text-xs font-semibold text-white shadow transition-all disabled:opacity-50"
+                  >
+                    <Plus className="h-4 w-4" />
+                    <span>Save Prompt</span>
+                  </button>
+                </div>
+              </form>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 space-y-3">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">Your Saved Prompts</h3>
+              {prompts.length === 0 ? (
+                <div className="text-center py-8 text-slate-500 text-sm">
+                  No saved prompts yet. Add one above or bookmark a chat message!
+                </div>
+              ) : (
+                prompts.map((p) => (
+                  <div
+                    key={p.id}
+                    className="flex flex-col gap-2 p-3.5 rounded-xl bg-slate-800/50 border border-slate-700/60 hover:border-indigo-500/40 transition-all group"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-sm text-white">{p.title}</span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setInput(p.prompt_text);
+                            setIsPromptLibraryOpen(false);
+                          }}
+                          className="px-3 py-1 rounded-lg bg-indigo-600/20 text-indigo-300 hover:bg-indigo-600 hover:text-white text-xs font-medium transition-all"
+                        >
+                          Use
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRenamePrompt(p.id, p.title)}
+                          className="p-1.5 text-slate-400 hover:text-indigo-400 transition-colors rounded"
+                          title="Rename title"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeletePrompt(p.id)}
+                          className="p-1.5 text-slate-400 hover:text-rose-400 transition-colors rounded"
+                          title="Delete prompt"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                    <p className="text-xs text-slate-300 whitespace-pre-wrap line-clamp-3 bg-slate-900/60 p-2.5 rounded-lg border border-slate-800">
+                      {p.prompt_text}
+                    </p>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
