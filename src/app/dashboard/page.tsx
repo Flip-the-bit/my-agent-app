@@ -13,7 +13,8 @@ import {
   Globe,
   Sparkles,
   Menu,
-  X
+  X,
+  Trash2
 } from "lucide-react";
 
 interface Thread {
@@ -71,6 +72,19 @@ export default function DashboardPage() {
     }
   };
 
+  const loadMessagesForThread = async (threadId: string) => {
+    try {
+      const res = await fetch(`/api/threads/${threadId}`);
+      if (res.ok) {
+        const data = await res.json();
+        setMessages(data.messages || []);
+      }
+    } catch (err) {
+      console.error("Failed to load messages", err);
+      setMessages([]);
+    }
+  };
+
   useEffect(() => {
     if (session?.user) {
       let active = true;
@@ -84,7 +98,14 @@ export default function DashboardPage() {
             setDailyUsage(data.dailyUsage);
           }
           if (ths.length > 0 && !currentThreadId) {
-            setCurrentThreadId(ths[0].id);
+            const firstId = ths[0].id;
+            setCurrentThreadId(firstId);
+            fetch(`/api/threads/${firstId}`)
+              .then((r) => (r.ok ? r.json() : { messages: [] }))
+              .then((msgData) => {
+                if (active) setMessages(msgData.messages || []);
+              })
+              .catch((e) => console.error("Failed to load messages", e));
           } else if (ths.length === 0 && !currentThreadId) {
             fetch("/api/threads", {
               method: "POST",
@@ -112,7 +133,8 @@ export default function DashboardPage() {
         active = false;
       };
     }
-  }, [session, currentThreadId]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session]);
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     setInput(e.target.value);
@@ -253,21 +275,49 @@ export default function DashboardPage() {
             <div className="px-3 py-4 text-sm text-slate-500 text-center">No conversations yet</div>
           ) : (
             threads.map((t) => (
-              <button
+              <div
                 key={t.id}
                 onClick={() => {
                   setCurrentThreadId(t.id);
+                  loadMessagesForThread(t.id);
                   setSidebarOpen(false);
                 }}
-                className={`w-full flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-all text-left truncate ${
+                className={`group w-full flex items-center justify-between rounded-xl px-3 py-2.5 text-sm font-medium transition-all text-left cursor-pointer ${
                   currentThreadId === t.id
                     ? "bg-slate-800 text-white border border-slate-700/50"
                     : "text-slate-400 hover:bg-slate-800/50 hover:text-slate-200"
                 }`}
               >
-                <Globe className="h-4 w-4 shrink-0 text-indigo-400" />
-                <span className="truncate">{t.title}</span>
-              </button>
+                <div className="flex items-center gap-3 truncate min-w-0">
+                  <Globe className="h-4 w-4 shrink-0 text-indigo-400" />
+                  <span className="truncate">{t.title}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (window.confirm("Delete this conversation permanently?")) {
+                      fetch(`/api/threads/${t.id}`, {
+                        method: "DELETE",
+                      })
+                        .then((res) => {
+                          if (res.ok) {
+                            setThreads((prev) => prev.filter((item) => item.id !== t.id));
+                            if (currentThreadId === t.id) {
+                              setCurrentThreadId(null);
+                              setMessages([]);
+                            }
+                          }
+                        })
+                        .catch((err) => console.error("Failed to delete thread", err));
+                    }
+                  }}
+                  className="opacity-0 group-hover:opacity-100 p-1 text-slate-400 hover:text-rose-400 transition-all rounded shrink-0"
+                  title="Delete conversation"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              </div>
             ))
           )}
         </div>
