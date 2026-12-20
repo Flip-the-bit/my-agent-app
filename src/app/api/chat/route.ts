@@ -40,9 +40,19 @@ export async function POST(request: Request) {
   }
 
   const body = await request.json().catch(() => ({}));
-  const { messages, threadId } = body;
+  const { messages, threadId, promptId } = body;
   if (!threadId || !messages || !Array.isArray(messages)) {
     return NextResponse.json({ error: 'Invalid request payload' }, { status: 400 });
+  }
+
+  let promptTextToCombine: string | null = null;
+  if (promptId) {
+    const promptRecord = await sql`
+      SELECT title, prompt_text FROM saved_prompts WHERE id = ${promptId} AND user_id = ${userId}
+    `;
+    if (promptRecord.length > 0) {
+      promptTextToCombine = promptRecord[0].prompt_text;
+    }
   }
 
   const existingThread = await sql`
@@ -127,11 +137,30 @@ export async function POST(request: Request) {
     },
   });
 
+  const aiMessages = messages.map((m: { role: string; content: string }, index: number) => {
+    if (index === messages.length - 1 && m.role === 'user' && promptTextToCombine) {
+      let rawInput = m.content;
+      const match = rawInput.match(/^\[Using: [^\]]+\]\n?([\s\S]*)$/);
+      if (match) {
+        rawInput = match[1].trim();
+      }
+      let combined = promptTextToCombine;
+      if (combined.includes('[INPUT]')) {
+        combined = combined.replace('[INPUT]', rawInput);
+      } else {
+        combined = rawInput ? `${combined}\n\n${rawInput}` : combined;
+      }
+      return { role: m.role, content: combined };
+    }
+    return m;
+  });
+
   try {
     console.log('[API/CHAT] Calling streamText with gemini-3.5-flash-lite. Key present:', !!process.env.GEMINI_API_KEY);
     const result = await streamText({
       model: google('gemini-3.5-flash-lite'),
-      messages,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      messages: aiMessages as any,
       system: 'You are a helpful AI assistant. When you use the fetchUrl tool to retrieve content from a URL, always synthesize the information and write a clear, thorough, and helpful final text answer to the user. Whenever a user asks for a map or location view of a place, output a fenced code block with language "map" containing valid JSON: `{"lat": number, "lng": number, "label": "Place Name"}` in addition to a short helpful description.',
       tools: { fetchUrl: fetchUrlTool },
       stopWhen: stepCountIs(5),

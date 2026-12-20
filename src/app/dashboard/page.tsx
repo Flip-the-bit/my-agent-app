@@ -39,6 +39,7 @@ export default function DashboardPage() {
 
   const [messages, setMessages] = useState<Array<{ id: string; role: string; content: string; toolInvocations?: Array<{ toolCallId: string; toolName: string; state: string; result?: { url?: string } }> }>>([]);
   const [input, setInput] = useState("");
+  const [selectedPrompt, setSelectedPrompt] = useState<{ id: number; title: string } | null>(null);
   const [isLoading, setIsLoading] = useState(false);
 
   const [prompts, setPrompts] = useState<Array<{ id: number; title: string; prompt_text: string; created_at: string; updated_at: string }>>([]);
@@ -353,10 +354,18 @@ export default function DashboardPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!input.trim() || isLoading || !currentThreadId) return;
+    const userInput = input.trim();
+    if ((!userInput && !selectedPrompt) || isLoading || !currentThreadId) return;
 
-    const userContent = input;
+    const userContent = selectedPrompt
+      ? (userInput ? `[Using: ${selectedPrompt.title}]\n${userInput}` : `[Using: ${selectedPrompt.title}]`)
+      : userInput;
+
+    const promptIdToSend = selectedPrompt?.id;
+
     setInput("");
+    setSelectedPrompt(null);
+
     const userMsg = {
       id: crypto.randomUUID(),
       role: "user",
@@ -372,6 +381,7 @@ export default function DashboardPage() {
         body: JSON.stringify({
           messages: [...messages, userMsg].map((m) => ({ role: m.role, content: m.content })),
           threadId: currentThreadId,
+          ...(promptIdToSend ? { promptId: promptIdToSend } : {}),
         }),
       });
 
@@ -649,7 +659,24 @@ export default function DashboardPage() {
                   }`}
                 >
                   {m.role === "user" ? (
-                    <div className="whitespace-pre-wrap">{m.content}</div>
+                    <div className="whitespace-pre-wrap">
+                      {(() => {
+                        const match = m.content.match(/^(\[Using: [^\]]+\])\n?([\s\S]*)$/);
+                        if (match) {
+                          const [, usingPart, rest] = match;
+                          return (
+                            <div className="flex flex-col gap-1.5">
+                              <span className="inline-flex items-center gap-1.5 self-start rounded-full bg-indigo-700/50 border border-indigo-400/30 px-2.5 py-0.5 text-xs font-medium text-indigo-200">
+                                <BookOpen className="h-3 w-3 shrink-0" />
+                                <span>{usingPart.replace(/^\[|\]$/g, "")}</span>
+                              </span>
+                              {rest && <span>{rest}</span>}
+                            </div>
+                          );
+                        }
+                        return m.content;
+                      })()}
+                    </div>
                   ) : (
                     <div className="prose prose-invert max-w-none text-sm">
                       {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
@@ -707,33 +734,51 @@ export default function DashboardPage() {
         </div>
 
         <div className="p-4 md:p-6 border-t border-slate-800 bg-slate-900/40 backdrop-blur">
-          <form onSubmit={handleSubmit} className="flex items-center gap-3 max-w-4xl mx-auto">
-            <button
-              type="button"
-              onClick={() => {
-                setIsPromptLibraryOpen(true);
-                fetchPrompts();
-              }}
-              className="flex items-center gap-2 rounded-2xl bg-slate-900 border border-slate-800 px-4 py-3.5 text-sm font-medium text-slate-300 hover:text-white hover:bg-slate-800 transition-all shrink-0 shadow-inner"
-              title="Open Prompt Library"
-            >
-              <BookOpen className="h-4 w-4 text-indigo-400" />
-              <span className="hidden sm:inline">Prompts</span>
-            </button>
-            <input
-              type="text"
-              value={input}
-              onChange={handleInputChange}
-              placeholder="Type your message or include a public URL..."
-              className="flex-1 rounded-2xl bg-slate-900 border border-slate-800 px-5 py-3.5 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 shadow-inner"
-            />
-            <button
-              type="submit"
-              disabled={isLoading || !input.trim()}
-              className="flex items-center justify-center rounded-2xl bg-indigo-600 px-5 py-3.5 text-sm font-semibold text-white shadow-lg shadow-indigo-600/30 hover:bg-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-50 transition-all"
-            >
-              <Send className="h-5 w-5" />
-            </button>
+          <form onSubmit={handleSubmit} className="flex flex-col gap-2 max-w-4xl mx-auto">
+            {selectedPrompt && (
+              <div className="flex items-center">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-600/20 border border-indigo-500/30 px-3 py-1 text-xs font-medium text-indigo-300 shadow-sm">
+                  <BookOpen className="h-3 w-3 text-indigo-400 shrink-0" />
+                  <span>Using: {selectedPrompt.title}</span>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedPrompt(null)}
+                    className="ml-1 text-slate-400 hover:text-white rounded-full p-0.5 hover:bg-slate-800 transition-colors"
+                    title="Clear prompt"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              </div>
+            )}
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsPromptLibraryOpen(true);
+                  fetchPrompts();
+                }}
+                className="flex items-center gap-2 rounded-2xl bg-slate-900 border border-slate-800 px-4 py-3.5 text-sm font-medium text-slate-300 hover:text-white hover:bg-slate-800 transition-all shrink-0 shadow-inner"
+                title="Open Prompt Library"
+              >
+                <BookOpen className="h-4 w-4 text-indigo-400" />
+                <span className="hidden sm:inline">Prompts</span>
+              </button>
+              <input
+                type="text"
+                value={input}
+                onChange={handleInputChange}
+                placeholder="Type your message or include a public URL..."
+                className="flex-1 rounded-2xl bg-slate-900 border border-slate-800 px-5 py-3.5 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 shadow-inner"
+              />
+              <button
+                type="submit"
+                disabled={isLoading || (!input.trim() && !selectedPrompt)}
+                className="flex items-center justify-center rounded-2xl bg-indigo-600 px-5 py-3.5 text-sm font-semibold text-white shadow-lg shadow-indigo-600/30 hover:bg-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-50 transition-all"
+              >
+                <Send className="h-5 w-5" />
+              </button>
+            </div>
           </form>
         </div>
       </main>
@@ -804,7 +849,7 @@ export default function DashboardPage() {
                         <button
                           type="button"
                           onClick={() => {
-                            setInput(p.prompt_text);
+                            setSelectedPrompt({ id: p.id, title: p.title });
                             setIsPromptLibraryOpen(false);
                           }}
                           className="px-3 py-1 rounded-lg bg-indigo-600/20 text-indigo-300 hover:bg-indigo-600 hover:text-white text-xs font-medium transition-all"
