@@ -53,6 +53,24 @@ export default function DashboardPage() {
   const [editPromptText, setEditPromptText] = useState("");
   const [editUserInstruction, setEditUserInstruction] = useState("");
 
+  const [availableUsers, setAvailableUsers] = useState<Array<{ id: string; email: string; name?: string }>>([]);
+  const [transferTargetPrompt, setTransferTargetPrompt] = useState<{ id: number; title: string } | null>(null);
+  const [selectedTransferUserId, setSelectedTransferUserId] = useState<string>("");
+  const [isTransferring, setIsTransferring] = useState<boolean>(false);
+
+
+  const fetchUsers = async () => {
+    try {
+      const res = await fetch("/api/users");
+      if (res.ok) {
+        const data = await res.json();
+        setAvailableUsers(data.users || []);
+      }
+    } catch (err) {
+      console.error("Failed to fetch users", err);
+    }
+  };
+
   const fetchPrompts = async () => {
     try {
       const res = await fetch("/api/prompts");
@@ -64,6 +82,7 @@ export default function DashboardPage() {
       console.error("Failed to fetch prompts", err);
     }
   };
+
 
   const handleCreatePrompt = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -159,18 +178,21 @@ export default function DashboardPage() {
     }
   };
 
-  const handleTransferManagement = async (id: number) => {
-    const email = window.prompt("Enter email or user ID of new manager:");
-    if (!email || !email.trim()) return;
+  const handleTransferManagement = async () => {
+    if (!transferTargetPrompt || !selectedTransferUserId.trim() || isTransferring) return;
+    setIsTransferring(true);
     try {
-      const res = await fetch(`/api/prompts/${id}`, {
+      const res = await fetch(`/api/prompts/${transferTargetPrompt.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ transferToEmail: email.trim() }),
+        body: JSON.stringify({ transferToUserId: selectedTransferUserId.trim() }),
       });
       if (res.ok) {
         const updated = await res.json();
-        setPrompts((prev) => prev.map((p) => (p.id === id ? updated : p)));
+        setPrompts((prev) => prev.map((p) => (p.id === transferTargetPrompt.id ? updated : p)));
+        setTransferTargetPrompt(null);
+        setSelectedTransferUserId("");
+        fetchPrompts();
         alert("Prompt management transferred successfully!");
       } else {
         const err = await res.json().catch(() => ({}));
@@ -178,6 +200,8 @@ export default function DashboardPage() {
       }
     } catch (err) {
       console.error("Failed to transfer management", err);
+    } finally {
+      setIsTransferring(false);
     }
   };
 
@@ -846,6 +870,7 @@ export default function DashboardPage() {
                 onClick={() => {
                   setIsPromptLibraryOpen(true);
                   fetchPrompts();
+                  fetchUsers();
                 }}
                 className="flex items-center gap-2 rounded-2xl bg-slate-900 border border-slate-800 px-4 py-3.5 text-sm font-medium text-slate-300 hover:text-white hover:bg-slate-800 transition-all shrink-0 shadow-inner"
                 title="Open Prompt Library"
@@ -1046,8 +1071,12 @@ export default function DashboardPage() {
                               </button>
                               <button
                                 type="button"
-                                onClick={() => handleTransferManagement(p.id)}
-                                className="px-2 py-1 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white text-xs font-medium transition-all"
+                                onClick={async () => {
+                                  setTransferTargetPrompt({ id: p.id, title: p.title });
+                                  setSelectedTransferUserId("");
+                                  await fetchUsers();
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white text-xs font-medium transition-all"
                                 title="Transfer Management"
                               >
                                 Transfer
@@ -1084,6 +1113,68 @@ export default function DashboardPage() {
           </div>
         </div>
       )}
+      {transferTargetPrompt && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md p-6 shadow-2xl space-y-4 animate-in fade-in zoom-in-95 duration-200">
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-bold text-white">Transfer Prompt Manager</h3>
+              <button
+                onClick={() => setTransferTargetPrompt(null)}
+                className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="space-y-3">
+              <p className="text-sm text-slate-300">
+                Prompt: <span className="font-semibold text-white">{transferTargetPrompt.title}</span>
+              </p>
+              <p className="text-xs text-amber-400/90 bg-amber-500/10 border border-amber-500/20 p-3 rounded-xl">
+                ⚠️ Transferring management hands over edit, sharing, and delete rights to the selected user.
+              </p>
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-slate-400">Select New Manager</label>
+                <select
+                  value={selectedTransferUserId}
+                  onChange={(e) => setSelectedTransferUserId(e.target.value)}
+                  className="w-full rounded-xl bg-slate-950 border border-slate-800 px-3.5 py-2.5 text-sm text-white focus:border-indigo-500 focus:outline-none"
+                >
+                  <option value="">Select new manager (user_id)...</option>
+                  {availableUsers.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.email} ({u.id})
+                    </option>
+                  ))}
+                </select>
+                {availableUsers.length === 0 && (
+                  <p className="text-xs text-slate-500 italic mt-1">
+                    No other registered users exist yet.
+                  </p>
+                )}
+              </div>
+            </div>
+            <div className="flex justify-end gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setTransferTargetPrompt(null)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-300 hover:text-white transition-all"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleTransferManagement}
+                disabled={!selectedTransferUserId || isTransferring}
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white shadow transition-all disabled:opacity-50 flex items-center gap-2"
+              >
+                {isTransferring && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                <span>Confirm Transfer</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
     </div>
   );
 }

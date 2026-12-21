@@ -22,14 +22,6 @@ export async function PATCH(
   const { id } = await params;
   await ensureTables();
   const userId = user.id;
-  const adminOwner = isDatabaseOwner(userId);
-
-  const body = await request.json().catch(() => ({}));
-  const title = (body as { title?: string }).title?.trim() || null;
-  const promptText = (body as { prompt_text?: string }).prompt_text?.trim() || null;
-  const userInstruction = (body as { user_instruction?: string }).user_instruction?.trim() ?? null;
-  const isShared = (body as { is_shared?: boolean }).is_shared;
-  const transferToEmail = (body as { transferToEmail?: string }).transferToEmail?.trim();
 
   const prompts = await sql`
     SELECT id, user_id, manager_user_id, title, prompt_text, user_instruction, is_shared, created_at, updated_at 
@@ -42,24 +34,30 @@ export async function PATCH(
 
   const prompt = prompts[0];
   const managerId = prompt.manager_user_id || prompt.user_id;
-  const canManage = managerId === userId || adminOwner;
 
-  if (!canManage) {
+  if (prompt.manager_user_id !== userId && !isDatabaseOwner(userId)) {
     return NextResponse.json({ error: "Forbidden: Only the prompt manager or database owner can edit this prompt" }, { status: 403 });
   }
 
+  const body = await request.json().catch(() => ({}));
+  const title = (body as { title?: string }).title?.trim() || null;
+  const promptText = (body as { prompt_text?: string }).prompt_text?.trim() || null;
+  const userInstruction = (body as { user_instruction?: string }).user_instruction?.trim() ?? null;
+  const isShared = (body as { is_shared?: boolean }).is_shared;
+  const transferToUserId = (body as { transferToUserId?: string }).transferToUserId?.trim();
+
   let newManagerId = managerId;
-  if (transferToEmail) {
-    try {
-      const targetUser = await sql`SELECT id FROM "user" WHERE email = ${transferToEmail} LIMIT 1`;
-      if (targetUser.length > 0) {
-        newManagerId = targetUser[0].id;
-      } else {
-        newManagerId = transferToEmail;
-      }
-    } catch {
-      newManagerId = transferToEmail;
+  if (transferToUserId) {
+    const targetUsers = await sql`
+      SELECT id FROM neon_auth."user" WHERE id = ${transferToUserId}
+    `;
+    if (targetUsers.length === 0) {
+      return NextResponse.json({ error: "Target user not found" }, { status: 400 });
     }
+    newManagerId = transferToUserId;
+    await sql`
+      UPDATE saved_prompts SET manager_user_id = ${transferToUserId}, updated_at = NOW() WHERE id = ${Number(id)}
+    `;
   }
 
   const updatedTitle = title !== null ? title : prompt.title;
@@ -81,7 +79,7 @@ export async function PATCH(
 
   const row = result[0];
   const rowManagerId = row.manager_user_id || row.user_id;
-  const rowCanManage = rowManagerId === userId || adminOwner;
+  const rowCanManage = rowManagerId === userId || isDatabaseOwner(userId);
 
   return NextResponse.json({
     ...row,
@@ -128,4 +126,5 @@ export async function DELETE(
 
   return NextResponse.json({ success: true });
 }
+
 
