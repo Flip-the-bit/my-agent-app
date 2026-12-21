@@ -144,6 +144,39 @@ export async function POST(request: Request) {
     },
   });
 
+  const latestUserContent = latestMessage && typeof latestMessage.content === 'string' ? latestMessage.content : '';
+  const isNeonSaveRequest = /save.*neon|create.*table|neon_auth|saved_prompts/i.test(latestUserContent);
+  const isUrlFetchRequest = /https?:\/\/[^\s]+/i.test(latestUserContent);
+  const useCustomTools = isNeonSaveRequest || isUrlFetchRequest;
+
+  const saveTableToNeonTool = tool({
+    description: 'Save structured table data or content to a Neon database table.',
+    inputSchema: z.object({
+      tableName: z.string(),
+      data: z.record(z.string(), z.any()),
+    }),
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    execute: async ({ tableName, data }: { tableName: string; data: Record<string, any> }) => {
+
+      try {
+        console.log('[API/CHAT/TOOL] Saving to Neon table:', tableName, data);
+        await sql`CREATE TABLE IF NOT EXISTS dynamic_tables (id SERIAL PRIMARY KEY, table_name TEXT, payload JSONB, created_at TIMESTAMPTZ DEFAULT NOW())`;
+        await sql`INSERT INTO dynamic_tables (table_name, payload) VALUES (${tableName}, ${JSON.stringify(data)})`;
+        return { success: true, tableName };
+      } catch (err) {
+        console.error('[API/CHAT/TOOL] Error saving table to Neon:', err);
+        return { error: 'Could not save table data to Neon' };
+      }
+    },
+  });
+
+  const toolsConfig = useCustomTools
+    ? { fetchUrl: fetchUrlTool, saveTableToNeon: saveTableToNeonTool }
+    : undefined;
+
+
+
+
   const aiMessages = messages.map((m: { role: string; content: string }, index: number) => {
     if (index === messages.length - 1 && m.role === 'user' && promptTextToCombine) {
       let rawInput = m.content;
@@ -168,8 +201,9 @@ export async function POST(request: Request) {
       model: google('gemini-3.5-flash-lite'),
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       messages: aiMessages as any,
-      system: 'You are a helpful AI assistant. When generating large tables or detailed lists, always provide complete, unabridged rows and details rather than truncating early. When you use the fetchUrl tool to retrieve content from a URL, always synthesize the information and write a clear, thorough, and helpful final text answer to the user. Whenever a user asks for a map or location view of a place, output a fenced code block with language "map" containing valid JSON: `{"lat": number, "lng": number, "label": "Place Name"}` in addition to a short helpful description. If saveTableToNeonTool is used, keep tool arguments clean without redundant whitespace.',
-      tools: { fetchUrl: fetchUrlTool },
+      system: 'You are a helpful AI assistant with live Google Search access enabled for real-time news, weather, and current information. Never claim that you lack internet or live news access. When generating large tables or detailed lists, always provide complete, unabridged rows and details rather than truncating early. When you use the fetchUrl tool to retrieve content from a URL, always synthesize the information and write a clear, thorough, and helpful final text answer to the user. Whenever a user asks for a map or location view of a place, output a fenced code block with language "map" containing valid JSON: `{"lat": number, "lng": number, "label": "Place Name"}` in addition to a short helpful description. If saveTableToNeonTool is used, keep tool arguments clean without redundant whitespace.',
+      tools: toolsConfig,
+
       maxOutputTokens: 16384,
       stopWhen: stepCountIs(10),
       onStepFinish: (step) => {
@@ -192,20 +226,29 @@ export async function POST(request: Request) {
       onFinish: async ({ text, finishReason, usage }) => {
         console.log('[API/CHAT] finish:', { finishReason, usage });
         console.log('[API/CHAT] streamText onFinish. Length:', text?.length || 0);
-        if (text) {
-          const assistantMsgId = crypto.randomUUID();
-          await sql`
-            INSERT INTO messages (id, thread_id, role, content, sources) VALUES (${assistantMsgId}, ${threadId}, 'assistant', ${text}, ${JSON.stringify(fetchedSources)})
-          `;
-        }
+        const finalContent = text && text.trim().length > 0 ? text : `⚠️ Gemini API Error: No text generated (Finish reason: ${finishReason || 'unknown'})`;
+        const assistantMsgId = crypto.randomUUID();
+        await sql`
+          INSERT INTO messages (id, thread_id, role, content, sources) VALUES (${assistantMsgId}, ${threadId}, 'assistant', ${finalContent}, ${JSON.stringify(fetchedSources)})
+        `;
       },
     });
 
     console.log('[API/CHAT] Returning text stream response');
-    return result.toTextStreamResponse();
+    const responseStream = result.toTextStreamResponse();
+    return responseStream;
   } catch (err: unknown) {
-    const errorDetails = err instanceof Error ? err.stack || err.message : String(err);
+    const errorMessage = err instanceof Error ? err.message : String(err);
     console.error('[API/CHAT] Error:', err);
-    return NextResponse.json({ error: errorDetails }, { status: 500 });
+    const assistantMsgId = crypto.randomUUID();
+    await sql`
+      INSERT INTO messages (id, thread_id, role, content, sources) VALUES (${assistantMsgId}, ${threadId}, 'assistant', ${`⚠️ Gemini API Error: ${errorMessage}`}, ${JSON.stringify([])})
+    `.catch((dbErr) => console.error('[API/CHAT] Failed to persist error message:', dbErr));
+
+    return new NextResponse(`⚠️ Gemini API Error: ${errorMessage}`, {
+      status: 200,
+      headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+    });
   }
 }
+
