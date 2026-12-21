@@ -36,10 +36,24 @@ export async function ensureTables() {
     CREATE TABLE IF NOT EXISTS saved_prompts (
       id SERIAL PRIMARY KEY,
       user_id TEXT NOT NULL,
+      manager_user_id TEXT,
       title TEXT NOT NULL,
       prompt_text TEXT NOT NULL,
+      user_instruction TEXT DEFAULT '',
+      is_shared BOOLEAN DEFAULT FALSE,
       created_at TIMESTAMPTZ DEFAULT NOW(),
       updated_at TIMESTAMPTZ DEFAULT NOW()
     );
   `;
+
+  // Safely add columns / migrate if table already existed without them
+  try {
+    await sql`ALTER TABLE saved_prompts ADD COLUMN IF NOT EXISTS manager_user_id TEXT;`;
+    await sql`ALTER TABLE saved_prompts ADD COLUMN IF NOT EXISTS is_shared BOOLEAN DEFAULT FALSE;`;
+    await sql`ALTER TABLE saved_prompts ADD COLUMN IF NOT EXISTS user_instruction TEXT DEFAULT '';`;
+    await sql`UPDATE saved_prompts SET manager_user_id = user_id WHERE manager_user_id IS NULL;`;
+    await sql`UPDATE saved_prompts SET user_instruction = COALESCE(NULLIF(user_instruction, ''), '') WHERE user_instruction IS NULL;`;
+  } catch (err) {
+    console.error("Migration check error:", err);
+  }
 }

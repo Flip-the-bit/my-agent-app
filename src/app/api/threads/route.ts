@@ -18,7 +18,7 @@ export async function GET(request: Request) {
     SELECT request_count FROM daily_usage WHERE user_id = ${userId} AND usage_date = CURRENT_DATE
   `;
   const used = usageResult.length > 0 ? usageResult[0].request_count : 0;
-  const dailyUsage = { used, limit: 50 };
+  const dailyUsage = { used, limit: 100, remaining: Math.max(0, 100 - used) };
 
   if (threadId) {
     const threads = await sql`

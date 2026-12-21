@@ -35,17 +35,23 @@ export default function DashboardPage() {
   const [currentThreadId, setCurrentThreadId] = useState<string | null>(null);
   const [loadingThreads, setLoadingThreads] = useState(true);
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [dailyUsage, setDailyUsage] = useState<{ used: number; limit: number } | null>(null);
+  const [dailyUsage, setDailyUsage] = useState<{ used: number; limit: number; remaining: number } | null>(null);
 
   const [messages, setMessages] = useState<Array<{ id: string; role: string; content: string; toolInvocations?: Array<{ toolCallId: string; toolName: string; state: string; result?: { url?: string } }> }>>([]);
   const [input, setInput] = useState("");
-  const [selectedPrompt, setSelectedPrompt] = useState<{ id: number; title: string } | null>(null);
+  const [selectedPrompt, setSelectedPrompt] = useState<{ id: number; title: string; userInstruction?: string } | null>(null);
   const [isLoading, setIsLoading] = useState(false);
 
-  const [prompts, setPrompts] = useState<Array<{ id: number; title: string; prompt_text: string; created_at: string; updated_at: string }>>([]);
+  const [prompts, setPrompts] = useState<Array<{ id: number; title: string; prompt_text: string | null; user_instruction: string; created_at: string; updated_at: string; canManage: boolean; is_shared: boolean; manager_user_id: string }>>([]);
   const [isPromptLibraryOpen, setIsPromptLibraryOpen] = useState(false);
   const [newPromptTitle, setNewPromptTitle] = useState("");
   const [newPromptText, setNewPromptText] = useState("");
+  const [newUserInstruction, setNewUserInstruction] = useState("");
+
+  const [editingPromptId, setEditingPromptId] = useState<number | null>(null);
+  const [editPromptTitle, setEditPromptTitle] = useState("");
+  const [editPromptText, setEditPromptText] = useState("");
+  const [editUserInstruction, setEditUserInstruction] = useState("");
 
   const fetchPrompts = async () => {
     try {
@@ -59,8 +65,6 @@ export default function DashboardPage() {
     }
   };
 
-
-
   const handleCreatePrompt = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newPromptTitle.trim() || !newPromptText.trim()) return;
@@ -68,34 +72,112 @@ export default function DashboardPage() {
       const res = await fetch("/api/prompts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title: newPromptTitle.trim(), prompt_text: newPromptText.trim() }),
+        body: JSON.stringify({
+          title: newPromptTitle.trim(),
+          prompt_text: newPromptText.trim(),
+          user_instruction: newUserInstruction.trim(),
+        }),
       });
       if (res.ok) {
         const created = await res.json();
         setPrompts((prev) => [created, ...prev]);
         setNewPromptTitle("");
         setNewPromptText("");
+        setNewUserInstruction("");
+      } else {
+        const err = await res.json().catch(() => ({}));
+        alert(err.error || "Failed to create prompt");
       }
     } catch (err) {
       console.error("Failed to create prompt", err);
     }
   };
 
-  const handleRenamePrompt = async (id: number, currentTitle: string) => {
-    const updated = window.prompt("Rename prompt title:", currentTitle);
-    if (!updated || !updated.trim()) return;
+
+  const handleUpdatePrompt = async (e: React.FormEvent, id: number) => {
+    e.preventDefault();
+    if (!editPromptTitle.trim() || !editPromptText.trim()) return;
     try {
       const res = await fetch(`/api/prompts/${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title: updated.trim() }),
+        body: JSON.stringify({
+          title: editPromptTitle.trim(),
+          prompt_text: editPromptText.trim(),
+          user_instruction: editUserInstruction.trim(),
+        }),
       });
       if (res.ok) {
-        const data = await res.json();
-        setPrompts((prev) => prev.map((p) => (p.id === id ? data : p)));
+        const updated = await res.json();
+        setPrompts((prev) => prev.map((p) => (p.id === id ? updated : p)));
+        setEditingPromptId(null);
+      } else {
+        const err = await res.json().catch(() => ({}));
+        alert(err.error || "Failed to update prompt");
       }
     } catch (err) {
-      console.error("Failed to rename prompt", err);
+      console.error("Failed to update prompt", err);
+    }
+  };
+
+  const handleCopyPrompt = async (id: number) => {
+    try {
+      const res = await fetch("/api/prompts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ duplicateFromId: id }),
+      });
+      if (res.ok) {
+        const duplicated = await res.json();
+        setPrompts((prev) => [duplicated, ...prev]);
+        alert("Prompt copied to your library!");
+      } else {
+        const err = await res.json().catch(() => ({}));
+        alert(err.error || "Failed to copy prompt");
+      }
+    } catch (err) {
+      console.error("Failed to copy prompt", err);
+    }
+  };
+
+  const handleToggleShare = async (id: number, currentShared: boolean) => {
+    try {
+      const res = await fetch(`/api/prompts/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ is_shared: !currentShared }),
+      });
+      if (res.ok) {
+        const updated = await res.json();
+        setPrompts((prev) => prev.map((p) => (p.id === id ? updated : p)));
+      } else {
+        const err = await res.json().catch(() => ({}));
+        alert(err.error || "Failed to toggle share status");
+      }
+    } catch (err) {
+      console.error("Failed to toggle share", err);
+    }
+  };
+
+  const handleTransferManagement = async (id: number) => {
+    const email = window.prompt("Enter email or user ID of new manager:");
+    if (!email || !email.trim()) return;
+    try {
+      const res = await fetch(`/api/prompts/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ transferToEmail: email.trim() }),
+      });
+      if (res.ok) {
+        const updated = await res.json();
+        setPrompts((prev) => prev.map((p) => (p.id === id ? updated : p)));
+        alert("Prompt management transferred successfully!");
+      } else {
+        const err = await res.json().catch(() => ({}));
+        alert(err.error || "Failed to transfer management");
+      }
+    } catch (err) {
+      console.error("Failed to transfer management", err);
     }
   };
 
@@ -609,13 +691,13 @@ export default function DashboardPage() {
               <span>Gemini 3.8 Flash Assistant</span>
             </h1>
           </div>
-          <div className="text-xs text-slate-400 bg-slate-900 px-3 py-1.5 rounded-full border border-slate-800">
+          <div className="text-xs text-slate-400 bg-slate-900 px-3 py-1.5 rounded-full border border-slate-800" title="Resets daily at 00:00 UTC">
             {dailyUsage ? (
               <span>
-                <span className="text-indigo-400 font-medium">{Math.max(0, 50 - dailyUsage.used)} / 50 remaining today</span>
+                <span className="text-indigo-400 font-medium">{dailyUsage.remaining ?? Math.max(0, 100 - (dailyUsage.used || 0))} / 100 requests available</span>
               </span>
             ) : (
-              <span>Limit: <span className="text-indigo-400 font-medium">50 req/day</span></span>
+              <span>Available: <span className="text-indigo-400 font-medium">100 / 100 requests</span></span>
             )}
           </div>
         </header>
@@ -736,19 +818,26 @@ export default function DashboardPage() {
         <div className="p-4 md:p-6 border-t border-slate-800 bg-slate-900/40 backdrop-blur">
           <form onSubmit={handleSubmit} className="flex flex-col gap-2 max-w-4xl mx-auto">
             {selectedPrompt && (
-              <div className="flex items-center">
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-600/20 border border-indigo-500/30 px-3 py-1 text-xs font-medium text-indigo-300 shadow-sm">
-                  <BookOpen className="h-3 w-3 text-indigo-400 shrink-0" />
-                  <span>Using: {selectedPrompt.title}</span>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedPrompt(null)}
-                    className="ml-1 text-slate-400 hover:text-white rounded-full p-0.5 hover:bg-slate-800 transition-colors"
-                    title="Clear prompt"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </span>
+              <div className="flex flex-col gap-1">
+                <div className="flex items-center">
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-600/20 border border-indigo-500/30 px-3 py-1 text-xs font-medium text-indigo-300 shadow-sm">
+                    <BookOpen className="h-3 w-3 text-indigo-400 shrink-0" />
+                    <span>Using: {selectedPrompt.title}</span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPrompt(null)}
+                      className="ml-1 text-slate-400 hover:text-white rounded-full p-0.5 hover:bg-slate-800 transition-colors"
+                      title="Clear prompt"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                </div>
+                {selectedPrompt.userInstruction && (
+                  <p className="text-xs text-slate-400 italic px-1">
+                    💡 Hint: {selectedPrompt.userInstruction}
+                  </p>
+                )}
               </div>
             )}
             <div className="flex items-center gap-3">
@@ -802,20 +891,27 @@ export default function DashboardPage() {
             <div className="p-4 border-b border-slate-800 bg-slate-950/40">
               <form onSubmit={handleCreatePrompt} className="space-y-3">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">Save New Prompt</h3>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="space-y-2.5">
                   <input
                     type="text"
                     value={newPromptTitle}
                     onChange={(e) => setNewPromptTitle(e.target.value)}
-                    placeholder="Prompt Title..."
-                    className="rounded-xl bg-slate-900 border border-slate-800 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+                    placeholder="1. Prompt Name (Title)..."
+                    className="w-full rounded-xl bg-slate-900 border border-slate-800 px-3.5 py-2 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
                   />
-                  <input
-                    type="text"
+                  <textarea
                     value={newPromptText}
                     onChange={(e) => setNewPromptText(e.target.value)}
-                    placeholder="Prompt instructions / text..."
-                    className="sm:col-span-2 rounded-xl bg-slate-900 border border-slate-800 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+                    placeholder="2. AI Instruction (system prompt instructions)..."
+                    rows={3}
+                    className="w-full rounded-xl bg-slate-900 border border-slate-800 px-3.5 py-2 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none resize-y"
+                  />
+                  <textarea
+                    value={newUserInstruction}
+                    onChange={(e) => setNewUserInstruction(e.target.value)}
+                    placeholder="3. User Instruction / Hint (what input the user should provide when using this prompt)..."
+                    rows={2}
+                    className="w-full rounded-xl bg-slate-900 border border-slate-800 px-3.5 py-2 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none resize-y"
                   />
                 </div>
                 <div className="flex justify-end">
@@ -838,47 +934,151 @@ export default function DashboardPage() {
                   No saved prompts yet. Add one above or bookmark a chat message!
                 </div>
               ) : (
-                prompts.map((p) => (
-                  <div
-                    key={p.id}
-                    className="flex flex-col gap-2 p-3.5 rounded-xl bg-slate-800/50 border border-slate-700/60 hover:border-indigo-500/40 transition-all group"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="font-semibold text-sm text-white">{p.title}</span>
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedPrompt({ id: p.id, title: p.title });
-                            setIsPromptLibraryOpen(false);
-                          }}
-                          className="px-3 py-1 rounded-lg bg-indigo-600/20 text-indigo-300 hover:bg-indigo-600 hover:text-white text-xs font-medium transition-all"
-                        >
-                          Use
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleRenamePrompt(p.id, p.title)}
-                          className="p-1.5 text-slate-400 hover:text-indigo-400 transition-colors rounded"
-                          title="Rename title"
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeletePrompt(p.id)}
-                          className="p-1.5 text-slate-400 hover:text-rose-400 transition-colors rounded"
-                          title="Delete prompt"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                prompts.map((p) => {
+                  const canManage = p.canManage;
+                  return (
+                    <div
+                      key={p.id}
+                      className="flex flex-col gap-2 p-3.5 rounded-xl bg-slate-800/50 border border-slate-700/60 hover:border-indigo-500/40 transition-all group"
+                    >
+                      {editingPromptId === p.id ? (
+                        <form onSubmit={(e) => handleUpdatePrompt(e, p.id)} className="space-y-3">
+                          <div className="flex items-center justify-between">
+                            <h3 className="text-xs font-semibold uppercase tracking-wider text-indigo-400">Edit Prompt</h3>
+                            <button
+                              type="button"
+                              onClick={() => setEditingPromptId(null)}
+                              className="text-slate-400 hover:text-white text-xs"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                          <div className="space-y-2.5">
+                            <input
+                              type="text"
+                              value={editPromptTitle}
+                              onChange={(e) => setEditPromptTitle(e.target.value)}
+                              placeholder="1. Prompt Name (Title)..."
+                              className="w-full rounded-xl bg-slate-900 border border-slate-800 px-3.5 py-2 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+                            />
+                            <textarea
+                              value={editPromptText}
+                              onChange={(e) => setEditPromptText(e.target.value)}
+                              placeholder="2. AI Instruction..."
+                              rows={3}
+                              className="w-full rounded-xl bg-slate-900 border border-slate-800 px-3.5 py-2 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none resize-y"
+                            />
+                            <textarea
+                              value={editUserInstruction}
+                              onChange={(e) => setEditUserInstruction(e.target.value)}
+                              placeholder="3. User Instruction..."
+                              rows={2}
+                              className="w-full rounded-xl bg-slate-900 border border-slate-800 px-3.5 py-2 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none resize-y"
+                            />
+                          </div>
+                          <div className="flex justify-end gap-2">
+                            <button
+                              type="submit"
+                              disabled={!editPromptTitle.trim() || !editPromptText.trim()}
+                              className="flex items-center gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 px-4 py-2 text-xs font-semibold text-white shadow transition-all disabled:opacity-50"
+                            >
+                              Save Changes
+                            </button>
+                          </div>
+                        </form>
+                      ) : (
+                        <>
+
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <span className="font-semibold text-sm text-white">{p.title}</span>
+                          {p.is_shared && (
+                            <span className="rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 px-2 py-0.5 text-[10px] font-medium">
+                              Shared
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedPrompt({ id: p.id, title: p.title, userInstruction: p.user_instruction });
+                              setIsPromptLibraryOpen(false);
+                            }}
+                            className="px-3 py-1 rounded-lg bg-indigo-600/20 text-indigo-300 hover:bg-indigo-600 hover:text-white text-xs font-medium transition-all"
+                          >
+                            Use
+                          </button>
+                          {canManage && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingPromptId(p.id);
+                                  setEditPromptTitle(p.title);
+                                  setEditPromptText(p.prompt_text || "");
+                                  setEditUserInstruction(p.user_instruction || "");
+                                }}
+                                className="p-1.5 text-slate-400 hover:text-indigo-400 transition-colors rounded"
+                                title="Edit prompt"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleCopyPrompt(p.id)}
+                                className="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white text-xs font-medium transition-all"
+                                title="Copy / Duplicate prompt"
+                              >
+                                Copy
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleShare(p.id, p.is_shared)}
+                                className={`px-2 py-1 rounded-lg text-xs font-medium transition-all ${
+                                  p.is_shared
+                                    ? "bg-emerald-600/20 text-emerald-300 hover:bg-emerald-600 hover:text-white"
+                                    : "bg-slate-800 text-slate-400 hover:bg-slate-700 hover:text-white"
+                                }`}
+                                title="Toggle Share Status"
+                              >
+                                {p.is_shared ? "Unshare" : "Share"}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleTransferManagement(p.id)}
+                                className="px-2 py-1 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white text-xs font-medium transition-all"
+                                title="Transfer Management"
+                              >
+                                Transfer
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeletePrompt(p.id)}
+                                className="p-1.5 text-slate-400 hover:text-rose-400 transition-colors rounded"
+                                title="Delete prompt"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </>
+                          )}
+                        </div>
                       </div>
+                      {p.user_instruction && (
+                        <p className="text-xs text-indigo-200/90 bg-indigo-950/40 px-3 py-2 rounded-lg border border-indigo-900/50">
+                          <span className="font-semibold">User Hint:</span> {p.user_instruction}
+                        </p>
+                      )}
+                      {canManage && p.prompt_text && (
+                        <p className="text-xs text-slate-300 whitespace-pre-wrap line-clamp-3 bg-slate-900/60 p-2.5 rounded-lg border border-slate-800">
+                          <span className="font-semibold text-slate-400">AI Instruction:</span> {p.prompt_text}
+                        </p>
+                      )}
+                        </>
+                      )}
                     </div>
-                    <p className="text-xs text-slate-300 whitespace-pre-wrap line-clamp-3 bg-slate-900/60 p-2.5 rounded-lg border border-slate-800">
-                      {p.prompt_text}
-                    </p>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           </div>

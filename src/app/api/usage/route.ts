@@ -16,6 +16,7 @@ export async function GET() {
     SELECT request_count FROM daily_usage WHERE user_id = ${userId} AND usage_date = CURRENT_DATE
   `;
   const used = usageResult.length > 0 ? usageResult[0].request_count : 0;
+  const remaining = Math.max(0, 100 - used);
 
-  return NextResponse.json({ used, limit: 50 });
+  return NextResponse.json({ used, limit: 100, remaining });
 }

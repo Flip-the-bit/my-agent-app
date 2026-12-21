@@ -25,6 +25,8 @@ export async function POST(request: Request) {
 
   await ensureTables();
   const userId = user.id;
+  const ADMIN_USER_IDS = (process.env.ADMIN_USER_IDS || '').split(',').map((id) => id.trim()).filter(Boolean);
+  const adminOwner = ADMIN_USER_IDS.length > 0 && ADMIN_USER_IDS.includes(userId);
 
   const usageResult = await sql`
     SELECT request_count FROM daily_usage WHERE user_id = ${userId} AND usage_date = CURRENT_DATE
@@ -32,9 +34,9 @@ export async function POST(request: Request) {
   const currentCount = usageResult.length > 0 ? usageResult[0].request_count : 0;
   console.log('[API/CHAT] Daily usage count:', currentCount);
 
-  if (currentCount >= 50) {
+  if (currentCount >= 100) {
     return NextResponse.json(
-      { error: 'Daily request limit of 50 reached.' },
+      { error: 'Daily request limit of 100 requests reached. Resets at 00:00 UTC.' },
       { status: 429 }
     );
   }
@@ -48,10 +50,15 @@ export async function POST(request: Request) {
   let promptTextToCombine: string | null = null;
   if (promptId) {
     const promptRecord = await sql`
-      SELECT title, prompt_text FROM saved_prompts WHERE id = ${promptId} AND user_id = ${userId}
+      SELECT id, user_id, manager_user_id, title, prompt_text, is_shared FROM saved_prompts WHERE id = ${Number(promptId)}
     `;
     if (promptRecord.length > 0) {
-      promptTextToCombine = promptRecord[0].prompt_text;
+      const p = promptRecord[0] as { user_id?: string; manager_user_id?: string; prompt_text?: string; is_shared?: boolean };
+      const managerId = p.manager_user_id || p.user_id;
+      const allowed = managerId === userId || Boolean(p.is_shared) || adminOwner;
+      if (allowed) {
+        promptTextToCombine = p.prompt_text || null;
+      }
     }
   }
 
@@ -161,11 +168,16 @@ export async function POST(request: Request) {
       model: google('gemini-3.5-flash-lite'),
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       messages: aiMessages as any,
-      system: 'You are a helpful AI assistant. When you use the fetchUrl tool to retrieve content from a URL, always synthesize the information and write a clear, thorough, and helpful final text answer to the user. Whenever a user asks for a map or location view of a place, output a fenced code block with language "map" containing valid JSON: `{"lat": number, "lng": number, "label": "Place Name"}` in addition to a short helpful description.',
+      system: 'You are a helpful AI assistant. When generating large tables or detailed lists, always provide complete, unabridged rows and details rather than truncating early. When you use the fetchUrl tool to retrieve content from a URL, always synthesize the information and write a clear, thorough, and helpful final text answer to the user. Whenever a user asks for a map or location view of a place, output a fenced code block with language "map" containing valid JSON: `{"lat": number, "lng": number, "label": "Place Name"}` in addition to a short helpful description. If saveTableToNeonTool is used, keep tool arguments clean without redundant whitespace.',
       tools: { fetchUrl: fetchUrlTool },
-      stopWhen: stepCountIs(5),
+      maxOutputTokens: 16384,
+      stopWhen: stepCountIs(10),
       onStepFinish: (step) => {
         const s = step as Record<string, unknown>;
+        console.log('[API/CHAT] finish:', {
+          finishReason: s.finishReason,
+          usage: s.usage,
+        });
         console.log('[API/CHAT] stepFinish:', {
           stepType: s.stepType,
           finishReason: s.finishReason,
@@ -177,7 +189,8 @@ export async function POST(request: Request) {
       onError: ({ error }) => {
         console.error('[API/CHAT] streamText onError:', error);
       },
-      onFinish: async ({ text }) => {
+      onFinish: async ({ text, finishReason, usage }) => {
+        console.log('[API/CHAT] finish:', { finishReason, usage });
         console.log('[API/CHAT] streamText onFinish. Length:', text?.length || 0);
         if (text) {
           const assistantMsgId = crypto.randomUUID();

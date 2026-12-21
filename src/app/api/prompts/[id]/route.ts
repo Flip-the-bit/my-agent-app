@@ -2,6 +2,13 @@ import { NextResponse } from "next/server";
 import { sql, ensureTables } from "@/lib/db";
 import { auth } from "@/lib/auth/server";
 
+const ADMIN_USER_IDS = (process.env.ADMIN_USER_IDS || "").split(",").map((id) => id.trim()).filter(Boolean);
+
+function isDatabaseOwner(userId: string): boolean {
+  if (ADMIN_USER_IDS.length === 0) return false;
+  return ADMIN_USER_IDS.includes(userId);
+}
+
 export async function PATCH(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
@@ -14,32 +21,75 @@ export async function PATCH(
 
   const { id } = await params;
   await ensureTables();
+  const userId = user.id;
+  const adminOwner = isDatabaseOwner(userId);
 
   const body = await request.json().catch(() => ({}));
   const title = (body as { title?: string }).title?.trim() || null;
   const promptText = (body as { prompt_text?: string }).prompt_text?.trim() || null;
-
-  if (!title && !promptText) {
-    return NextResponse.json({ error: "At least title or prompt_text is required" }, { status: 400 });
-  }
+  const userInstruction = (body as { user_instruction?: string }).user_instruction?.trim() ?? null;
+  const isShared = (body as { is_shared?: boolean }).is_shared;
+  const transferToEmail = (body as { transferToEmail?: string }).transferToEmail?.trim();
 
   const prompts = await sql`
-    SELECT id FROM saved_prompts WHERE id = ${id} AND user_id = ${user.id}
+    SELECT id, user_id, manager_user_id, title, prompt_text, user_instruction, is_shared, created_at, updated_at 
+    FROM saved_prompts 
+    WHERE id = ${Number(id)}
   `;
   if (prompts.length === 0) {
     return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
 
+  const prompt = prompts[0];
+  const managerId = prompt.manager_user_id || prompt.user_id;
+  const canManage = managerId === userId || adminOwner;
+
+  if (!canManage) {
+    return NextResponse.json({ error: "Forbidden: Only the prompt manager or database owner can edit this prompt" }, { status: 403 });
+  }
+
+  let newManagerId = managerId;
+  if (transferToEmail) {
+    try {
+      const targetUser = await sql`SELECT id FROM "user" WHERE email = ${transferToEmail} LIMIT 1`;
+      if (targetUser.length > 0) {
+        newManagerId = targetUser[0].id;
+      } else {
+        newManagerId = transferToEmail;
+      }
+    } catch {
+      newManagerId = transferToEmail;
+    }
+  }
+
+  const updatedTitle = title !== null ? title : prompt.title;
+  const updatedPromptText = promptText !== null ? promptText : prompt.prompt_text;
+  const updatedUserInstruction = userInstruction !== null ? userInstruction : (prompt.user_instruction || "");
+  const updatedIsShared = isShared !== undefined ? Boolean(isShared) : Boolean(prompt.is_shared);
+
   const result = await sql`
     UPDATE saved_prompts 
-    SET title = COALESCE(${title}, title), 
-        prompt_text = COALESCE(${promptText}, prompt_text), 
+    SET title = ${updatedTitle}, 
+        prompt_text = ${updatedPromptText}, 
+        user_instruction = ${updatedUserInstruction},
+        is_shared = ${updatedIsShared},
+        manager_user_id = ${newManagerId},
         updated_at = NOW() 
-    WHERE id = ${id} AND user_id = ${user.id}
-    RETURNING id, title, prompt_text, created_at, updated_at
+    WHERE id = ${Number(id)}
+    RETURNING id, user_id, manager_user_id, title, prompt_text, user_instruction, is_shared, created_at, updated_at
   `;
 
-  return NextResponse.json(result[0]);
+  const row = result[0];
+  const rowManagerId = row.manager_user_id || row.user_id;
+  const rowCanManage = rowManagerId === userId || adminOwner;
+
+  return NextResponse.json({
+    ...row,
+    prompt_text: rowCanManage ? row.prompt_text : null,
+    user_instruction: row.user_instruction || "",
+    is_shared: Boolean(row.is_shared),
+    canManage: rowCanManage,
+  });
 }
 
 export async function DELETE(
@@ -54,17 +104,28 @@ export async function DELETE(
 
   const { id } = await params;
   await ensureTables();
+  const userId = user.id;
+  const adminOwner = isDatabaseOwner(userId);
 
   const prompts = await sql`
-    SELECT id FROM saved_prompts WHERE id = ${id} AND user_id = ${user.id}
+    SELECT id, user_id, manager_user_id FROM saved_prompts WHERE id = ${Number(id)}
   `;
   if (prompts.length === 0) {
     return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
 
+  const prompt = prompts[0];
+  const managerId = prompt.manager_user_id || prompt.user_id;
+  const canManage = managerId === userId || adminOwner;
+
+  if (!canManage) {
+    return NextResponse.json({ error: "Forbidden: Only the prompt manager or database owner can delete this prompt" }, { status: 403 });
+  }
+
   await sql`
-    DELETE FROM saved_prompts WHERE id = ${id} AND user_id = ${user.id}
+    DELETE FROM saved_prompts WHERE id = ${Number(id)}
   `;
 
   return NextResponse.json({ success: true });
 }
+
