@@ -38,13 +38,13 @@ async function generateUniqueTitle(userId: string, baseTitle: string): Promise<s
 }
 
 export function sanitizeIdentifier(raw: string): string {
-  let cleaned = raw.toLowerCase().replace(/[\s\-]+/g, "_");
-  cleaned = cleaned.replace(/[^a-z0-9_]/g, "");
+  const base = raw.toLowerCase().replace(/[\s\-]+/g, "_");
+  let cleaned = base.replace(/[^a-z0-9_]/g, "");
+  if (!cleaned || /^[0-9]/.test(cleaned)) {
+    cleaned = "col_" + cleaned;
+  }
   if (!/^[a-z]/.test(cleaned)) {
     cleaned = "t_" + cleaned;
-  }
-  if (!cleaned) {
-    cleaned = "t_table";
   }
   if (cleaned.length > 50) {
     cleaned = cleaned.substring(0, 50);
@@ -52,20 +52,33 @@ export function sanitizeIdentifier(raw: string): string {
   return cleaned;
 }
 
-export async function provisionPromptTables(promptId: number, promptText: string) {
-  if (!promptText) return;
+export function hasNeonTableDefinitions(promptText: string): boolean {
+  if (!promptText) return false;
+  return /Table\s+\d+/i.test(promptText) || /NEON TABLE/i.test(promptText) || /\|\s*[^|]+\s*\|/.test(promptText);
+}
 
-  const specRegex = /Table\s+\d+:\s*`([^`]+)`\s*\|\s*Unique\s+Key:\s*(.+)/gi;
+
+export async function provisionPromptTables(promptId: number, promptText: string) {
+  if (!promptText || !hasNeonTableDefinitions(promptText)) {
+    // Clean up any existing prompt_tables rows if prompt text no longer has NEON table definitions
+    await sql`DELETE FROM prompt_tables WHERE prompt_id = ${promptId}`;
+    return;
+  }
+
+  // Resilient regex matching any line containing Table <N> (optional name) and Unique Key: <key_list>
+  const specRegex = /Table\s+\d+(?::\s*`?([a-zA-Z0-9_-]+)`?)?\s*\|\s*Unique\s+Key:\s*([^\n|]+)/gi;
   const tableSpecs: Array<{ logicalName: string; rawKeyList: string }> = [];
   let match;
   while ((match = specRegex.exec(promptText)) !== null) {
-    tableSpecs.push({
-      logicalName: match[1].trim(),
-      rawKeyList: match[2].trim(),
-    });
+    const logicalName = (match[1] || `table_${tableSpecs.length + 1}`).trim();
+    const rawKeyList = match[2].trim();
+    tableSpecs.push({ logicalName, rawKeyList });
   }
 
-  if (tableSpecs.length === 0) return;
+  // Fallback if no specific "Table N: ... | Unique Key: ..." line was matched but markdown tables exist
+  if (tableSpecs.length === 0 && /\|\s*[^|]+\s*\|/.test(promptText)) {
+    tableSpecs.push({ logicalName: "evaluation_table", rawKeyList: "" });
+  }
 
   const lines = promptText.split(/\r?\n/);
   const markdownTables: Array<string[]> = [];
@@ -85,6 +98,8 @@ export async function provisionPromptTables(promptId: number, promptText: string
     }
   }
 
+  const provisionedSummary: Array<{ physicalTable: string; columnCount: number }> = [];
+
   for (let idx = 0; idx < tableSpecs.length; idx++) {
     const spec = tableSpecs[idx];
     const rawHeaders = markdownTables[idx] || (markdownTables.length > 0 ? markdownTables[0] : ["column1"]);
@@ -96,7 +111,7 @@ export async function provisionPromptTables(promptId: number, promptText: string
       if (!safe || safe === "id" || safe === "user_id" || safe === "created_at") {
         safe = "col_" + safe;
       }
-      let base = safe;
+      const base = safe;
       let counter = 1;
       while (seenCols.has(safe)) {
         safe = `${base}_${counter}`;
@@ -110,8 +125,9 @@ export async function provisionPromptTables(promptId: number, promptText: string
       safeCols.push("col_1");
     }
 
-    const keyMatches = spec.rawKeyList.match(/`([^`]+)`/g) || [];
-    const parsedKeys = keyMatches.map((k) => k.replace(/`/g, "").trim());
+    // Split unique keys on + or , and trim backticks/quotes
+    const rawKeys = spec.rawKeyList ? spec.rawKeyList.split(/[+,]/) : [];
+    const parsedKeys = rawKeys.map((k) => k.replace(/[`'"]/g, "").trim()).filter(Boolean);
     
     const safeUniqueCols: string[] = [];
     for (const pk of parsedKeys) {
@@ -129,24 +145,36 @@ export async function provisionPromptTables(promptId: number, promptText: string
     const physicalTable = `prompt_${promptId}_${sanitizeIdentifier(spec.logicalName)}`;
     const colDefs = safeCols.map((c) => `"${c}" TEXT`).join(", ");
 
-    await sql.unsafe(`
-      CREATE TABLE IF NOT EXISTS "${physicalTable}" (
-        id SERIAL PRIMARY KEY,
-        user_id TEXT NOT NULL,
-        created_at TIMESTAMPTZ DEFAULT NOW(),
-        ${colDefs}
-      )
-    `);
+    try {
+      const createTableSql = `CREATE TABLE IF NOT EXISTS public."${physicalTable}" (\n  id SERIAL PRIMARY KEY,\n  user_id TEXT NOT NULL,\n  created_at TIMESTAMPTZ DEFAULT NOW(),\n  ${colDefs}\n);`;
+      console.log('[PROMPTS] Executing DDL:', createTableSql);
+      await sql.query(createTableSql);
 
-    for (const c of safeCols) {
-      await sql.unsafe(`ALTER TABLE "${physicalTable}" ADD COLUMN IF NOT EXISTS "${c}" TEXT`);
+      for (const c of safeCols) {
+        const addColSql = `ALTER TABLE public."${physicalTable}" ADD COLUMN IF NOT EXISTS "${c}" TEXT;`;
+        console.log('[PROMPTS] Executing DDL:', addColSql);
+        await sql.query(addColSql);
+      }
+
+      const uniqueColsSql = safeUniqueCols.map((c) => `"${c}"`).join(", ");
+      const uidxName = `${physicalTable}_uidx`.substring(0, 63);
+      const createIndexSql = `CREATE UNIQUE INDEX IF NOT EXISTS "${uidxName}" ON public."${physicalTable}" (user_id, ${uniqueColsSql});`;
+      console.log('[PROMPTS] Executing DDL:', createIndexSql);
+      await sql.query(createIndexSql);
+
+      // Verify physical table exists in public schema using information_schema.tables
+      const regCheck = await sql`
+        SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name = ${physicalTable}
+      `;
+      if (!regCheck || regCheck.length === 0) {
+        throw new Error(`Physical table public.${physicalTable} failed registration check.`);
+      }
+      console.log(`[PROMPTS] Verified physical table exists: ${physicalTable}`);
+
+    } catch (err) {
+      console.error('[PROMPTS] DDL error:', err);
+      throw err;
     }
-
-    const uniqueColsSql = safeUniqueCols.map((c) => `"${c}"`).join(", ");
-    const uidxName = `${physicalTable}_uidx`.substring(0, 63);
-    await sql.unsafe(`
-      CREATE UNIQUE INDEX IF NOT EXISTS "${uidxName}" ON "${physicalTable}" (user_id, ${uniqueColsSql})
-    `);
 
     await sql`
       INSERT INTO prompt_tables (prompt_id, logical_name, physical_table, headers, unique_keys) 
@@ -156,8 +184,22 @@ export async function provisionPromptTables(promptId: number, promptText: string
                     headers = EXCLUDED.headers, 
                     unique_keys = EXCLUDED.unique_keys
     `;
+
+    provisionedSummary.push({ physicalTable, columnCount: safeCols.length });
   }
+
+  // Clean up any orphaned prompt_tables entries for this prompt that are no longer in tableSpecs
+  const validLogicalNames = tableSpecs.map((s) => s.logicalName);
+  if (validLogicalNames.length > 0) {
+    await sql`
+      DELETE FROM prompt_tables 
+      WHERE prompt_id = ${promptId} AND NOT (logical_name = ANY(${validLogicalNames}))
+    `;
+  }
+
+  console.log(`[PROMPTS] Provisioned tables for prompt ${promptId}:`, provisionedSummary);
 }
+
 
 
 export async function GET() {
@@ -191,7 +233,7 @@ export async function GET() {
 
   // Fetch associated prompt_tables for all returned prompts
   const promptIds = uniquePrompts.map((p) => p.id);
-  let promptTablesMap = new Map<number, Array<{ logical_name: string; physical_table: string; unique_keys: any; headers: any }>>();
+  const promptTablesMap = new Map<number, Array<{ logical_name: string; physical_table: string; unique_keys: unknown; headers: unknown }>>();
   if (promptIds.length > 0) {
     const ptRows = await sql`
       SELECT prompt_id, logical_name, physical_table, unique_keys, headers 
@@ -209,6 +251,33 @@ export async function GET() {
         unique_keys: r.unique_keys,
         headers: r.headers,
       });
+    }
+  }
+
+  // Check if any prompt has prompt_text containing table definitions / NEON TABLE but 0 entries in prompt_tables, and provision them
+  for (const row of uniquePrompts) {
+    if (row.prompt_text && (/Table\s+\d+/i.test(row.prompt_text) || /NEON TABLE/i.test(row.prompt_text))) {
+      const existingTables = promptTablesMap.get(row.id) || [];
+      if (existingTables.length === 0) {
+        await provisionPromptTables(row.id, row.prompt_text);
+        // re-fetch for this prompt
+        const ptRows = await sql`
+          SELECT logical_name, physical_table, unique_keys, headers 
+          FROM prompt_tables 
+          WHERE prompt_id = ${row.id}
+        `;
+        if (ptRows.length > 0) {
+          promptTablesMap.set(
+            row.id,
+            ptRows.map((r) => ({
+              logical_name: String(r.logical_name),
+              physical_table: String(r.physical_table),
+              unique_keys: r.unique_keys,
+              headers: r.headers,
+            }))
+          );
+        }
+      }
     }
   }
 

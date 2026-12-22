@@ -48,6 +48,8 @@ export async function POST(request: Request) {
   }
 
   let promptTextToCombine: string | null = null;
+  let promptTablesInfo: Array<{ logical_name: string; physical_table: string; unique_keys: string[]; headers: string[] }> = [];
+  let registeredPromptTables: Array<{ id: number; physical_table: string; unique_keys: string[]; headers: string[] }> = [];
   if (promptId) {
     const promptRecord = await sql`
       SELECT id, user_id, manager_user_id, title, prompt_text, is_shared FROM saved_prompts WHERE id = ${Number(promptId)}
@@ -60,7 +62,29 @@ export async function POST(request: Request) {
         promptTextToCombine = p.prompt_text || null;
       }
     }
+
+    const ptRecords = await sql`
+      SELECT id, logical_name, physical_table, unique_keys, headers 
+      FROM prompt_tables 
+      WHERE prompt_id = ${Number(promptId)}
+      ORDER BY id ASC
+    `;
+    promptTablesInfo = ptRecords.map((r) => ({
+      logical_name: String(r.logical_name),
+      physical_table: String(r.physical_table),
+      unique_keys: Array.isArray(r.unique_keys) ? (r.unique_keys as string[]) : [],
+      headers: Array.isArray(r.headers) ? (r.headers as string[]) : [],
+    }));
+
+    registeredPromptTables = ptRecords.map((r) => ({
+      id: Number(r.id),
+      physical_table: String(r.physical_table),
+      unique_keys: Array.isArray(r.unique_keys) ? (r.unique_keys as string[]) : [],
+      headers: Array.isArray(r.headers) ? (r.headers as string[]) : [],
+    }));
   }
+
+
 
   const existingThread = await sql`
     SELECT id, title FROM threads WHERE id = ${threadId} AND user_id = ${userId}
@@ -147,22 +171,167 @@ export async function POST(request: Request) {
   const latestUserContent = latestMessage && typeof latestMessage.content === 'string' ? latestMessage.content : '';
   const isNeonSaveRequest = /save.*neon|create.*table|neon_auth|saved_prompts/i.test(latestUserContent);
   const isUrlFetchRequest = /https?:\/\/[^\s]+/i.test(latestUserContent);
-  const useCustomTools = isNeonSaveRequest || isUrlFetchRequest;
+  const useCustomTools = true; // Always enable custom tools (saveTableToNeon & fetchUrl) so prompt table runs can save data reliably!
+
+  console.log('[API/CHAT] Active tools for request:', {
+    isNeonSaveRequest,
+    isUrlFetchRequest,
+    promptTablesCount: promptTablesInfo.length,
+    useCustomTools,
+  });
+
+  const parseMarkdownTables = (markdown: string): Array<{ headers: string[]; rows: string[][] }> => {
+    const tables: Array<{ headers: string[]; rows: string[][] }> = [];
+    const lines = markdown.split(/\r?\n/);
+    
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i].trim();
+      // Check if line looks like a table row: starts with | and contains |
+      if (line.startsWith('|') && line.endsWith('|') && line.split('|').length >= 3) {
+        const headerLine = line;
+        const separatorLine = i + 1 < lines.length ? lines[i + 1].trim() : '';
+        
+        // Validate separator line (e.g. |:---|:---:| or similar containing ---)
+        const isSeparator = separatorLine.startsWith('|') && separatorLine.endsWith('|') && /[-:]+/.test(separatorLine);
+        
+        if (isSeparator) {
+          const parseRow = (rowStr: string): string[] => {
+            const trimmed = rowStr.trim();
+            // Remove leading and trailing |
+            const inner = trimmed.substring(1, trimmed.length - 1);
+            return inner.split('|').map((cell) => cell.trim());
+          };
+
+          const headers = parseRow(headerLine);
+          const rows: string[][] = [];
+          
+          let j = i + 2;
+          while (j < lines.length) {
+            const dataLine = lines[j].trim();
+            if (dataLine.startsWith('|') && dataLine.endsWith('|')) {
+              rows.push(parseRow(dataLine));
+              j++;
+            } else {
+              break;
+            }
+          }
+
+          if (headers.length > 0 && rows.length > 0) {
+            tables.push({ headers, rows });
+          }
+          i = j;
+          continue;
+        }
+      }
+      i++;
+    }
+    return tables;
+  };
+
+  const sanitizeIdentifier = (raw: string): string => {
+    let cleaned = raw.toLowerCase().replace(/[\s\-]+/g, "_");
+    cleaned = cleaned.replace(/[^a-z0-9_]/g, "");
+    if (!/^[a-z]/.test(cleaned)) {
+      cleaned = "t_" + cleaned;
+    }
+    if (!cleaned) {
+      cleaned = "t_table";
+    }
+    if (cleaned.length > 50) {
+      cleaned = cleaned.substring(0, 50);
+    }
+    return cleaned;
+  };
 
   const saveTableToNeonTool = tool({
     description: 'Save structured table data or content to a Neon database table.',
     inputSchema: z.object({
       tableName: z.string(),
-      data: z.record(z.string(), z.any()),
+      data: z.record(z.string(), z.unknown()),
     }),
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    execute: async ({ tableName, data }: { tableName: string; data: Record<string, any> }) => {
-
+    execute: async ({ tableName, data }: { tableName: string; data: Record<string, unknown> }) => {
       try {
         console.log('[API/CHAT/TOOL] Saving to Neon table:', tableName, data);
-        await sql`CREATE TABLE IF NOT EXISTS dynamic_tables (id SERIAL PRIMARY KEY, table_name TEXT, payload JSONB, created_at TIMESTAMPTZ DEFAULT NOW())`;
-        await sql`INSERT INTO dynamic_tables (table_name, payload) VALUES (${tableName}, ${JSON.stringify(data)})`;
-        return { success: true, tableName };
+
+        let physicalTable = `custom_${sanitizeIdentifier(tableName)}`;
+        let uniqueCols = ['id'];
+
+        if (promptTablesInfo.length > 0) {
+          const matched = promptTablesInfo.find(
+            (pt) =>
+              pt.logical_name.toLowerCase() === tableName.toLowerCase() ||
+              pt.physical_table.toLowerCase() === tableName.toLowerCase() ||
+              sanitizeIdentifier(pt.logical_name) === sanitizeIdentifier(tableName)
+          );
+          if (matched) {
+            physicalTable = matched.physical_table;
+            uniqueCols = matched.unique_keys && matched.unique_keys.length > 0 ? matched.unique_keys : ['id'];
+          } else {
+            // Default to first registered table if any exist
+            physicalTable = promptTablesInfo[0].physical_table;
+            uniqueCols = promptTablesInfo[0].unique_keys && promptTablesInfo[0].unique_keys.length > 0 ? promptTablesInfo[0].unique_keys : ['id'];
+          }
+        }
+
+        // Get table columns to filter data
+        const colRows = await sql`
+          SELECT column_name 
+          FROM information_schema.columns 
+          WHERE table_schema = 'public' AND table_name = ${physicalTable}
+        `;
+        const existingCols = new Set(colRows.map((c) => String(c.column_name)));
+
+        if (existingCols.size === 0) {
+          // Create fallback table if it doesn't exist
+          await sql.unsafe(`CREATE TABLE IF NOT EXISTS "${physicalTable}" (id SERIAL PRIMARY KEY, user_id TEXT NOT NULL, created_at TIMESTAMPTZ DEFAULT NOW())`);
+        }
+
+        const keysToInsert: string[] = [];
+        const valuesToInsert: unknown[] = [];
+
+        for (const [k, v] of Object.entries(data)) {
+          const sk = sanitizeIdentifier(k);
+          if (existingCols.has(sk)) {
+            keysToInsert.push(sk);
+            valuesToInsert.push(v !== null && v !== undefined ? String(v) : '');
+          }
+        }
+
+        if (keysToInsert.length === 0) {
+          // Fallback insert if no explicit columns matched
+          keysToInsert.push('col_1');
+          valuesToInsert.push(String(JSON.stringify(data)));
+          await sql.unsafe(`ALTER TABLE "${physicalTable}" ADD COLUMN IF NOT EXISTS "col_1" TEXT`);
+        }
+
+        const colListSql = keysToInsert.map((c) => `"${c}"`).join(', ');
+        const placeholdersSql = keysToInsert.map((_, i) => `$${i + 2}`).join(', ');
+
+        const safeUniqueCols = uniqueCols.filter((uc) => existingCols.has(uc));
+        const conflictClause =
+          safeUniqueCols.length > 0
+            ? `ON CONFLICT (user_id, ${safeUniqueCols.map((c) => `"${c}"`).join(', ')}) DO NOTHING`
+            : `ON CONFLICT DO NOTHING`;
+
+        const queryText = `INSERT INTO "${physicalTable}" (user_id, ${colListSql}) VALUES ($1, ${placeholdersSql}) ${conflictClause} RETURNING id`;
+
+        const queryParams = [userId, ...valuesToInsert];
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const insertRes = (await (sql as any).unsafe(queryText, queryParams)) as Array<unknown>;
+
+        const insertedCount = Array.isArray(insertRes) && insertRes.length > 0 ? 1 : 0;
+        const skippedCount = insertedCount === 0 ? 1 : 0;
+
+        console.log(`[API/CHAT/DB] Saving to table ${physicalTable} with unique keys [${uniqueCols.join(', ')}]. Inserted: ${insertedCount}, Skipped: ${skippedCount}`);
+
+
+        return {
+          saved: true,
+          table: physicalTable,
+          insertedCount,
+          skippedCount,
+        };
       } catch (err) {
         console.error('[API/CHAT/TOOL] Error saving table to Neon:', err);
         return { error: 'Could not save table data to Neon' };
@@ -170,12 +339,25 @@ export async function POST(request: Request) {
     },
   });
 
+
   const toolsConfig = useCustomTools
     ? { fetchUrl: fetchUrlTool, saveTableToNeon: saveTableToNeonTool }
     : undefined;
 
 
 
+
+  let systemPrompt = 'You are a helpful AI assistant with live Google Search access enabled for real-time news, weather, and current information. Never claim that you lack internet or live news access. When generating large tables or detailed lists, always provide complete, unabridged rows and details rather than truncating early. When you use the fetchUrl tool to retrieve content from a URL, always synthesize the information and write a clear, thorough, and helpful final text answer to the user. Whenever a user asks for a map or location view of a place, output a fenced code block with language "map" containing valid JSON: `{"lat": number, "lng": number, "label": "Place Name"}` in addition to a short helpful description. If saveTableToNeonTool is used, keep tool arguments clean without redundant whitespace.';
+
+  if (promptTablesInfo.length > 0) {
+    const tableSpecsText = promptTablesInfo
+      .map(
+        (pt) =>
+          `Table: "${pt.logical_name}" (Physical Table: ${pt.physical_table})\nHeaders: ${JSON.stringify(pt.headers)}\nUnique Keys: ${JSON.stringify(pt.unique_keys)}`
+      )
+      .join('\n\n');
+    systemPrompt += `\n\nRegistered Neon Tables available for this prompt:\n${tableSpecsText}\n\nWhen saving data, call saveTableToNeonTool once per row or item, specifying the tableName and data mapping column keys to values.\n\nIMPORTANT: You must output ALL ${promptTablesInfo.length} requested Markdown tables completely in this single response. Keep narrative text cells concise (under 15 words per cell) so every table finishes cleanly without truncation.`;
+  }
 
   const aiMessages = messages.map((m: { role: string; content: string }, index: number) => {
     if (index === messages.length - 1 && m.role === 'user' && promptTextToCombine) {
@@ -201,7 +383,7 @@ export async function POST(request: Request) {
       model: google('gemini-3.5-flash-lite'),
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       messages: aiMessages as any,
-      system: 'You are a helpful AI assistant with live Google Search access enabled for real-time news, weather, and current information. Never claim that you lack internet or live news access. When generating large tables or detailed lists, always provide complete, unabridged rows and details rather than truncating early. When you use the fetchUrl tool to retrieve content from a URL, always synthesize the information and write a clear, thorough, and helpful final text answer to the user. Whenever a user asks for a map or location view of a place, output a fenced code block with language "map" containing valid JSON: `{"lat": number, "lng": number, "label": "Place Name"}` in addition to a short helpful description. If saveTableToNeonTool is used, keep tool arguments clean without redundant whitespace.',
+      system: systemPrompt,
       tools: toolsConfig,
 
       maxOutputTokens: 16384,
@@ -231,6 +413,185 @@ export async function POST(request: Request) {
         await sql`
           INSERT INTO messages (id, thread_id, role, content, sources) VALUES (${assistantMsgId}, ${threadId}, 'assistant', ${finalContent}, ${JSON.stringify(fetchedSources)})
         `;
+
+        // Auto-persist registered prompt_tables if present and text is non-empty
+        if (registeredPromptTables.length > 0 && text && text.trim().length > 0) {
+          const extractedTables = parseMarkdownTables(text);
+          console.log('[API/CHAT/DB] Auto-saving markdown tables. Extracted tables count:', extractedTables.length, 'Registered tables count:', registeredPromptTables.length);
+
+          for (let i = 0; i < registeredPromptTables.length; i++) {
+            const regTable = registeredPromptTables[i];
+            const physicalTable = regTable.physical_table;
+
+            try {
+              // Query exact physical column names from information_schema.columns excluding metadata columns
+              const colRows = await sql`
+                SELECT column_name 
+                FROM information_schema.columns 
+                WHERE table_schema = 'public' AND table_name = ${physicalTable}
+                  AND column_name NOT IN ('id', 'user_id', 'created_at', 'updated_at')
+                ORDER BY ordinal_position ASC
+              `;
+              const dbColumns = colRows.map((c) => String(c.column_name));
+
+              if (dbColumns.length === 0) {
+                console.warn(`[API/CHAT/DB] No physical columns found for table ${physicalTable}`);
+                continue;
+              }
+
+              // Match extracted table by name overlap with dbColumns (requiring at least 2 matching column names)
+              let matchedTable: { headers: string[]; rows: string[][] } | undefined = undefined;
+              let bestMatchScore = 1; // require at least 2 matching columns
+
+              for (const et of extractedTables) {
+                const sanitizedExtractedHeaders = et.headers.map((h) => sanitizeIdentifier(h));
+                let matchScore = 0;
+                for (const dbCol of dbColumns) {
+                  if (sanitizedExtractedHeaders.includes(dbCol)) {
+                    matchScore++;
+                  }
+                }
+                if (matchScore > bestMatchScore) {
+                  bestMatchScore = matchScore;
+                  matchedTable = et;
+                }
+              }
+
+              // Fallback to column count or index if name overlap search didn't find >= 2 matching columns
+              if (!matchedTable) {
+                for (const et of extractedTables) {
+                  if (et.headers.length === dbColumns.length) {
+                    matchedTable = et;
+                    break;
+                  }
+                }
+              }
+
+              if (!matchedTable) {
+                if (extractedTables.length > i) {
+                  matchedTable = extractedTables[i];
+                } else if (extractedTables.length > 0) {
+                  matchedTable = extractedTables[0];
+                }
+              }
+
+              if (!matchedTable || !matchedTable.rows || matchedTable.rows.length === 0) {
+                continue;
+              }
+
+              const sanitizedExtractedHeaders = matchedTable.headers.map((h) => sanitizeIdentifier(h));
+              console.log('[API/CHAT/DB] Matched table:', {
+                physicalTable,
+                extractedHeaderCount: matchedTable.headers.length,
+                dbColumnCount: dbColumns.length,
+                rowCount: matchedTable.rows.length,
+              });
+
+              const uniqueKeys = regTable.unique_keys && regTable.unique_keys.length > 0 ? regTable.unique_keys : ['id'];
+              const safeUniqueCols = uniqueKeys.filter((uk) => dbColumns.includes(uk) || uk === 'id');
+
+              const quotedCols = dbColumns.map((c) => `"${c}"`).join(', ');
+              const quotedUniqueCols = safeUniqueCols.map((c) => `"${c}"`).join(', ');
+
+              const useConflict = safeUniqueCols.length > 0 && safeUniqueCols.every((uk) => dbColumns.includes(uk) || uk === 'id');
+
+              if (useConflict && quotedUniqueCols.length > 0) {
+                try {
+                  // Ensure unique index exists on conflict columns
+                  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                  await (sql as any).unsafe(
+                    `CREATE UNIQUE INDEX IF NOT EXISTS "${physicalTable}_sync_uidx" ON public."${physicalTable}" (user_id, ${quotedUniqueCols})`
+                  );
+                } catch (idxErr) {
+                  console.warn(`[API/CHAT/DB] Could not create unique index for ${physicalTable}:`, idxErr);
+                }
+              }
+
+              const rowValuesList: string[] = [];
+              const params: unknown[] = [userId];
+              let paramIndex = 2;
+
+              for (const row of matchedTable.rows) {
+                // Look up each dbCol in the matched extracted table's sanitized headers
+                const alignedValues = dbColumns.map((dbCol, idx) => {
+                  if (row.length === dbColumns.length) {
+                    return String(row[idx] ?? '');
+                  }
+                  const cleanDbCol = dbCol.replace(/^col_/, '');
+                  let foundIdx = -1;
+                  for (let hIdx = 0; hIdx < sanitizedExtractedHeaders.length; hIdx++) {
+                    const cleanHeader = sanitizedExtractedHeaders[hIdx].replace(/^col_/, '');
+                    if (cleanHeader === cleanDbCol || cleanHeader.includes(cleanDbCol) || cleanDbCol.includes(cleanHeader)) {
+                      foundIdx = hIdx;
+                      break;
+                    }
+                  }
+                  if (foundIdx >= 0) {
+                    return String(row[foundIdx] ?? '');
+                  }
+                  // Fallback to positional index if within bounds
+                  if (idx < row.length) {
+                    return String(row[idx] ?? '');
+                  }
+                  return '';
+                });
+
+                const rowParamPlaceholders: string[] = [];
+                for (const val of alignedValues) {
+                  rowParamPlaceholders.push(`$${paramIndex}`);
+                  params.push(val);
+                  paramIndex++;
+                }
+                rowValuesList.push(`($1, ${rowParamPlaceholders.join(', ')})`);
+              }
+
+              if (rowValuesList.length === 0) {
+                continue;
+              }
+
+              const conflictClause = useConflict
+                ? `ON CONFLICT (user_id, ${quotedUniqueCols}) DO NOTHING`
+                : `ON CONFLICT DO NOTHING`;
+
+              const insertSql = `INSERT INTO public."${physicalTable}" (user_id, ${quotedCols}) VALUES ${rowValuesList.join(', ')} ${conflictClause} RETURNING id`;
+
+              console.log('[API/CHAT/DB] EXECUTING INSERT:', {
+                physicalTable,
+                insertSql,
+                paramsLength: params.length,
+                rowCount: matchedTable.rows.length,
+              });
+
+              try {
+                // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                const insertRes = (await (sql as any).query(insertSql, params)) as { rows?: unknown[] };
+                const insertedRows = Array.isArray(insertRes) ? insertRes : (insertRes?.rows ?? []);
+
+                // Query total user rows in table after insert
+                // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                const countRes = (await (sql as any).query(
+                  `SELECT COUNT(*)::int AS total FROM public."${physicalTable}" WHERE user_id = $1`,
+                  [userId]
+                )) as { rows?: Array<{ total: number }> };
+
+                const countRows = Array.isArray(countRes) ? countRes : (countRes?.rows ?? []);
+                const totalUserRows = countRows && countRows.length > 0 ? Number(countRows[0]?.total || 0) : 0;
+
+                console.log('[API/CHAT/DB] Table sync:', {
+                  table: physicalTable,
+                  newlyInserted: insertedRows.length,
+                  totalUserRows,
+                });
+              } catch (insertErr) {
+                console.error('[API/CHAT/DB] EXACT SQL ERROR:', insertErr);
+                console.error('[API/CHAT/DB] Failed Query:', insertSql);
+                console.error('[API/CHAT/DB] Failed Params:', params);
+              }
+            } catch (dbErr) {
+              console.error('[API/CHAT/DB] INSERT FAILED for ' + physicalTable, dbErr);
+            }
+          }
+        }
       },
     });
 
