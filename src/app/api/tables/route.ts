@@ -13,7 +13,8 @@ export async function GET() {
   const userId = user.id;
 
   // Query prompt_tables joined with saved_prompts
-  const ptRecords = await sql`
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const ptRes = await (sql as any).query(`
     SELECT 
       pt.id AS table_id,
       pt.prompt_id,
@@ -25,16 +26,19 @@ export async function GET() {
     FROM prompt_tables pt
     JOIN saved_prompts sp ON pt.prompt_id = sp.id
     ORDER BY pt.created_at DESC
-  `;
+  `);
+  const ptRecords = Array.isArray(ptRes) ? ptRes : (ptRes?.rows ?? []);
 
   // Also query any legacy custom_% tables or tables matching prompt_%
-  const dbTables = await sql`
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const dbRes = await (sql as any).query(`
     SELECT table_name 
     FROM information_schema.tables 
     WHERE table_schema = 'public' 
       AND (table_name LIKE 'prompt_%' OR table_name LIKE 'custom_%')
       AND table_name != 'prompt_tables'
-  `;
+  `);
+  const dbTables = Array.isArray(dbRes) ? dbRes : (dbRes?.rows ?? []);
 
   const physicalTableMap = new Map<string, { prompt_title: string; logical_name: string; physical_table: string; headers: string[]; unique_keys: string[] }>();
 
@@ -55,7 +59,7 @@ export async function GET() {
         prompt_title: tName.startsWith('custom_') ? 'Custom Tables' : 'Unlinked Prompt Tables',
         logical_name: tName,
         physical_table: tName,
-        headers: ['id', 'user_id', 'created_at'],
+        headers: [],
         unique_keys: ['id'],
       });
     }
@@ -65,38 +69,67 @@ export async function GET() {
   for (const [, meta] of physicalTableMap) {
     try {
       // Fetch columns of physical table to ensure we select existing columns
-      const colRows = await sql`
-        SELECT column_name 
-        FROM information_schema.columns 
-        WHERE table_schema = 'public' AND table_name = ${meta.physical_table}
-      `;
-      let cols = colRows.map((c) => String(c.column_name));
-      if (cols.length === 0) {
-        cols = meta.headers.length > 0 ? meta.headers : ['id', 'user_id', 'created_at'];
-      }
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const colRes = await (sql as any).query(
+        `SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1`,
+        [meta.physical_table]
+      );
+      const colRows = Array.isArray(colRes) ? colRes : (colRes?.rows ?? []);
+      const dbColumns = colRows.map((c: Record<string, unknown>) => String(c.column_name));
 
       let rows: Record<string, unknown>[] = [];
       try {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const queryResult = await (sql as any).unsafe(`
-          SELECT * FROM public."${meta.physical_table}" WHERE user_id = $1 ORDER BY id ASC
-        `, [userId]);
-        rows = Array.isArray(queryResult) ? queryResult : [];
+        const queryResult = await (sql as any).query(
+          `SELECT * FROM public."${meta.physical_table}" WHERE user_id = $1 ORDER BY id ASC`,
+          [userId]
+        );
+        rows = Array.isArray(queryResult) ? queryResult : (queryResult?.rows ?? []);
       } catch {
         // Table might not issue query successfully
         rows = [];
       }
 
+      // Determine columns based on rule 2:
+      // Object.keys(rows[0] || {}).filter(k => !['id', 'user_id', 'created_at', 'updated_at'].includes(k)), or queried from information_schema.columns via sql.query when rows.length === 0
+      let dataColumns: string[] = [];
+      if (rows.length > 0) {
+        dataColumns = Object.keys(rows[0] || {}).filter(
+          (k) => !['id', 'user_id', 'created_at', 'updated_at'].includes(k)
+        );
+      } else {
+        dataColumns = dbColumns.filter(
+          (k: string) => !['id', 'user_id', 'created_at', 'updated_at'].includes(k)
+        );
+      }
+      if (dataColumns.length === 0) {
+        dataColumns = dbColumns.length > 0 ? dbColumns : meta.headers;
+      }
+
+      // Map headers: the human-readable column headers from prompt_tables.headers aligned 1-to-1 with columns
+      // If meta.headers has length matching dataColumns, use them; otherwise fallback or map index by index
+      const headers = dataColumns.map((col, idx) => {
+        if (meta.headers && meta.headers[idx]) {
+          return meta.headers[idx];
+        }
+        // Format column name nicely if no explicit header
+        return col.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase());
+      });
+
+      console.log(`[API/TABLES] Loaded: physicalTable=${meta.physical_table}, rows.length=${rows.length}`);
+
       results.push({
         ...meta,
-        columns: cols,
+        columns: dataColumns,
+        headers,
         rows,
       });
     } catch (err) {
       console.error(`Failed to fetch rows for table ${meta.physical_table}:`, err);
       results.push({
         ...meta,
-        columns: meta.headers.length > 0 ? meta.headers : ['id', 'user_id', 'created_at'],
+        columns: [],
+        headers: meta.headers,
         rows: [],
       });
     }
@@ -104,4 +137,5 @@ export async function GET() {
 
   return NextResponse.json({ tables: results });
 }
+
 
