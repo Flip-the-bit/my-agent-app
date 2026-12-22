@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { sql, ensureTables } from "@/lib/db";
 import { auth } from "@/lib/auth/server";
+import { provisionPromptTables } from "../route";
 
 const ADMIN_USER_IDS = (process.env.ADMIN_USER_IDS || "").split(",").map((id) => id.trim()).filter(Boolean);
 
@@ -78,6 +79,12 @@ export async function PATCH(
   `;
 
   const row = result[0];
+
+  // Provision prompt tables whenever prompt_text is provided/updated
+  if (updatedPromptText) {
+    await provisionPromptTables(Number(id), updatedPromptText);
+  }
+
   const rowManagerId = row.manager_user_id || row.user_id;
   const rowCanManage = rowManagerId === userId || isDatabaseOwner(userId);
 
@@ -126,5 +133,6 @@ export async function DELETE(
 
   return NextResponse.json({ success: true });
 }
+
 
 

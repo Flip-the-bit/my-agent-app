@@ -46,6 +46,19 @@ export async function ensureTables() {
     );
   `;
 
+  await sql`
+    CREATE TABLE IF NOT EXISTS prompt_tables (
+      id SERIAL PRIMARY KEY,
+      prompt_id INT NOT NULL REFERENCES saved_prompts(id) ON DELETE CASCADE,
+      logical_name TEXT NOT NULL,
+      physical_table TEXT NOT NULL,
+      headers JSONB NOT NULL,
+      unique_keys JSONB NOT NULL,
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      UNIQUE(prompt_id, logical_name)
+    );
+  `;
+
   // Safely add columns / migrate if table already existed without them
   try {
     await sql`ALTER TABLE saved_prompts ADD COLUMN IF NOT EXISTS manager_user_id TEXT;`;
@@ -57,3 +70,4 @@ export async function ensureTables() {
     console.error("Migration check error:", err);
   }
 }
+
