@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { sql, ensureTables } from '@/lib/db';
+import { Pool } from '@neondatabase/serverless';
 import { auth } from '@/lib/auth/server';
 import { streamText, generateText, stepCountIs, tool } from 'ai';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
@@ -12,6 +13,8 @@ if (!process.env.GEMINI_API_KEY && process.env.GEMINI_API) {
 const google = createGoogleGenerativeAI({
   apiKey: process.env.GEMINI_API_KEY || process.env.GEMINI_API,
 });
+
+const pool = new Pool({ connectionString: process.env.DATABASE_URL });
 
 export async function POST(request: Request) {
   console.log('[API/CHAT] POST request received');
@@ -408,111 +411,85 @@ export async function POST(request: Request) {
       onFinish: async ({ text, finishReason, usage }) => {
         console.log('[API/CHAT] finish:', { finishReason, usage });
         console.log('[API/CHAT] streamText onFinish. Length:', text?.length || 0);
-        const finalContent = text && text.trim().length > 0 ? text : `⚠️ Gemini API Error: No text generated (Finish reason: ${finishReason || 'unknown'})`;
-        const assistantMsgId = crypto.randomUUID();
-        await sql`
-          INSERT INTO messages (id, thread_id, role, content, sources) VALUES (${assistantMsgId}, ${threadId}, 'assistant', ${finalContent}, ${JSON.stringify(fetchedSources)})
-        `;
 
-        // Auto-persist registered prompt_tables if present and text is non-empty
-        if (registeredPromptTables.length > 0 && text && text.trim().length > 0) {
-          const extractedTables = parseMarkdownTables(text);
-          console.log('[API/CHAT/DB] Auto-saving markdown tables. Extracted tables count:', extractedTables.length, 'Registered tables count:', registeredPromptTables.length);
+        let appendIncompleteWarning = false;
+        const preparedInserts: Array<{ physicalTable: string; quotedCols: string; quotedUniqueCols: string; rows: string[][]; useConflict: boolean }> = [];
 
-          for (let i = 0; i < registeredPromptTables.length; i++) {
-            const regTable = registeredPromptTables[i];
-            const physicalTable = regTable.physical_table;
+        if (registeredPromptTables.length > 0) {
+          if (finishReason !== 'stop') {
+            appendIncompleteWarning = true;
+            console.log('[API/CHAT/DB] Aborted append — incomplete result');
+          } else {
+            const extractedTables = parseMarkdownTables(text || '');
+            console.log('[API/CHAT/DB] Auto-saving markdown tables. Extracted tables count:', extractedTables.length, 'Registered tables count:', registeredPromptTables.length);
 
-            try {
-              // Query exact physical column names from information_schema.columns excluding metadata columns
-              const colRows = await sql`
-                SELECT column_name 
-                FROM information_schema.columns 
-                WHERE table_schema = 'public' AND table_name = ${physicalTable}
-                  AND column_name NOT IN ('id', 'user_id', 'created_at', 'updated_at')
-                ORDER BY ordinal_position ASC
-              `;
-              const dbColumns = colRows.map((c) => String(c.column_name));
+            for (let i = 0; i < registeredPromptTables.length; i++) {
+              const regTable = registeredPromptTables[i];
+              const physicalTable = regTable.physical_table;
 
-              if (dbColumns.length === 0) {
-                console.warn(`[API/CHAT/DB] No physical columns found for table ${physicalTable}`);
-                continue;
-              }
+              try {
+                const colRows = await sql`
+                  SELECT column_name 
+                  FROM information_schema.columns 
+                  WHERE table_schema = 'public' AND table_name = ${physicalTable}
+                    AND column_name NOT IN ('id', 'user_id', 'created_at', 'updated_at')
+                  ORDER BY ordinal_position ASC
+                `;
+                const dbColumns = colRows.map((c) => String(c.column_name));
 
-              // Match extracted table by name overlap with dbColumns (requiring at least 2 matching column names)
-              let matchedTable: { headers: string[]; rows: string[][] } | undefined = undefined;
-              let bestMatchScore = 1; // require at least 2 matching columns
-
-              for (const et of extractedTables) {
-                const sanitizedExtractedHeaders = et.headers.map((h) => sanitizeIdentifier(h));
-                let matchScore = 0;
-                for (const dbCol of dbColumns) {
-                  if (sanitizedExtractedHeaders.includes(dbCol)) {
-                    matchScore++;
-                  }
+                if (dbColumns.length === 0) {
+                  appendIncompleteWarning = true;
+                  console.log(`[API/CHAT/DB] Aborted append — incomplete result`);
+                  break;
                 }
-                if (matchScore > bestMatchScore) {
-                  bestMatchScore = matchScore;
-                  matchedTable = et;
-                }
-              }
 
-              // Fallback to column count or index if name overlap search didn't find >= 2 matching columns
-              if (!matchedTable) {
+                let matchedTable: { headers: string[]; rows: string[][] } | undefined = undefined;
+                let bestMatchScore = 1;
+
                 for (const et of extractedTables) {
-                  if (et.headers.length === dbColumns.length) {
+                  const sanitizedExtractedHeaders = et.headers.map((h) => sanitizeIdentifier(h));
+                  let matchScore = 0;
+                  for (const dbCol of dbColumns) {
+                    if (sanitizedExtractedHeaders.includes(dbCol)) {
+                      matchScore++;
+                    }
+                  }
+                  if (matchScore > bestMatchScore) {
+                    bestMatchScore = matchScore;
                     matchedTable = et;
-                    break;
                   }
                 }
-              }
 
-              if (!matchedTable) {
-                if (extractedTables.length > i) {
-                  matchedTable = extractedTables[i];
-                } else if (extractedTables.length > 0) {
-                  matchedTable = extractedTables[0];
+                if (!matchedTable) {
+                  for (const et of extractedTables) {
+                    if (et.headers.length === dbColumns.length) {
+                      matchedTable = et;
+                      break;
+                    }
+                  }
                 }
-              }
 
-              if (!matchedTable || !matchedTable.rows || matchedTable.rows.length === 0) {
-                continue;
-              }
+                if (!matchedTable) {
+                  if (extractedTables.length > i) {
+                    matchedTable = extractedTables[i];
+                  } else if (extractedTables.length > 0) {
+                    matchedTable = extractedTables[0];
+                  }
+                }
+
+                if (!matchedTable || !matchedTable.rows || matchedTable.rows.length === 0) {
+                  appendIncompleteWarning = true;
+                  console.log(`[API/CHAT/DB] Aborted append — incomplete result`);
+                  break;
+                }
 
               const sanitizedExtractedHeaders = matchedTable.headers.map((h) => sanitizeIdentifier(h));
-              console.log('[API/CHAT/DB] Matched table:', {
-                physicalTable,
-                extractedHeaderCount: matchedTable.headers.length,
-                dbColumnCount: dbColumns.length,
-                rowCount: matchedTable.rows.length,
-              });
-
               const uniqueKeys = regTable.unique_keys && regTable.unique_keys.length > 0 ? regTable.unique_keys : ['id'];
               const safeUniqueCols = uniqueKeys.filter((uk) => dbColumns.includes(uk) || uk === 'id');
 
-              const quotedCols = dbColumns.map((c) => `"${c}"`).join(', ');
-              const quotedUniqueCols = safeUniqueCols.map((c) => `"${c}"`).join(', ');
-
-              const useConflict = safeUniqueCols.length > 0 && safeUniqueCols.every((uk) => dbColumns.includes(uk) || uk === 'id');
-
-              if (useConflict && quotedUniqueCols.length > 0) {
-                try {
-                  // Drop old index if any and ensure full composite unique index exists on conflict columns
-                  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                  await (sql as any).unsafe(
-                    `DROP INDEX IF EXISTS public."${physicalTable}_sync_uidx"; DROP INDEX IF EXISTS public."${physicalTable}_uidx"; CREATE UNIQUE INDEX IF NOT EXISTS "${physicalTable}_sync_uidx" ON public."${physicalTable}" (user_id, ${quotedUniqueCols})`
-                  );
-                } catch (idxErr) {
-                  console.warn(`[API/CHAT/DB] Could not create unique index for ${physicalTable}:`, idxErr);
-                }
-              }
-
-              const rowValuesList: string[] = [];
-              const params: unknown[] = [userId];
-              let paramIndex = 2;
+              const validatedRows: string[][] = [];
 
               for (const row of matchedTable.rows) {
-                // Look up each dbCol in the matched extracted table's sanitized headers
                 const alignedValues = dbColumns.map((dbCol, idx) => {
                   if (row.length === dbColumns.length) {
                     return String(row[idx] ?? '');
@@ -529,69 +506,121 @@ export async function POST(request: Request) {
                   if (foundIdx >= 0) {
                     return String(row[foundIdx] ?? '');
                   }
-                  // Fallback to positional index if within bounds
                   if (idx < row.length) {
                     return String(row[idx] ?? '');
                   }
                   return '';
                 });
 
-                const rowParamPlaceholders: string[] = [];
-                for (const val of alignedValues) {
-                  rowParamPlaceholders.push(`$${paramIndex}`);
-                  params.push(val);
-                  paramIndex++;
+                if (alignedValues.length !== dbColumns.length) {
+                  appendIncompleteWarning = true;
+                  console.log(`[API/CHAT/DB] Aborted append — incomplete result`);
+                  break;
                 }
-                rowValuesList.push(`($1, ${rowParamPlaceholders.join(', ')})`);
+
+                for (const uk of safeUniqueCols) {
+                  const ukIdx = dbColumns.indexOf(uk);
+                  if (ukIdx !== -1) {
+                    const ukVal = alignedValues[ukIdx]?.trim() || '';
+                    if (!ukVal) {
+                      appendIncompleteWarning = true;
+                      console.log(`[API/CHAT/DB] Aborted append — incomplete result`);
+                      break;
+                    }
+                  }
+                }
+                if (appendIncompleteWarning) break;
+
+                validatedRows.push(alignedValues);
               }
 
-              if (rowValuesList.length === 0) {
-                continue;
+              if (appendIncompleteWarning || validatedRows.length === 0) {
+                appendIncompleteWarning = true;
+                break;
               }
 
-              const conflictClause = useConflict
-                ? `ON CONFLICT (user_id, ${quotedUniqueCols}) DO NOTHING`
-                : `ON CONFLICT DO NOTHING`;
+              const quotedCols = dbColumns.map((c) => `"${c}"`).join(', ');
+              const quotedUniqueCols = safeUniqueCols.map((c) => `"${c}"`).join(', ');
+              const useConflict = safeUniqueCols.length > 0 && safeUniqueCols.every((uk) => dbColumns.includes(uk) || uk === 'id');
 
-              const insertSql = `INSERT INTO public."${physicalTable}" (user_id, ${quotedCols}) VALUES ${rowValuesList.join(', ')} ${conflictClause} RETURNING id`;
-
-              console.log('[API/CHAT/DB] EXECUTING INSERT:', {
+              preparedInserts.push({
                 physicalTable,
-                insertSql,
-                paramsLength: params.length,
-                rowCount: matchedTable.rows.length,
+                quotedCols,
+                quotedUniqueCols,
+                rows: validatedRows,
+                useConflict,
               });
-
-              try {
-                // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                const insertRes = (await (sql as any).query(insertSql, params)) as { rows?: unknown[] };
-                const insertedRows = Array.isArray(insertRes) ? insertRes : (insertRes?.rows ?? []);
-
-                // Query total user rows in table after insert
-                // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                const countRes = (await (sql as any).query(
-                  `SELECT COUNT(*)::int AS total FROM public."${physicalTable}" WHERE user_id = $1`,
-                  [userId]
-                )) as { rows?: Array<{ total: number }> };
-
-                const countRows = Array.isArray(countRes) ? countRes : (countRes?.rows ?? []);
-                const totalUserRows = countRows && countRows.length > 0 ? Number(countRows[0]?.total || 0) : 0;
-
-                console.log('[API/CHAT/DB] Table sync:', {
-                  table: physicalTable,
-                  newlyInserted: insertedRows.length,
-                  totalUserRows,
-                });
-              } catch (insertErr) {
-                console.error('[API/CHAT/DB] EXACT SQL ERROR:', insertErr);
-                console.error('[API/CHAT/DB] Failed Query:', insertSql);
-                console.error('[API/CHAT/DB] Failed Params:', params);
-              }
             } catch (dbErr) {
-              console.error('[API/CHAT/DB] INSERT FAILED for ' + physicalTable, dbErr);
+              console.error('[API/CHAT/DB] Validation error for ' + physicalTable, dbErr);
+              appendIncompleteWarning = true;
+              break;
+            }
+          }
+
+          if (appendIncompleteWarning || preparedInserts.length !== registeredPromptTables.length) {
+            appendIncompleteWarning = true;
+            console.log('[API/CHAT/DB] Aborted append — incomplete result');
+          } else {
+              const client = await pool.connect();
+              try {
+                await client.query('BEGIN');
+
+                for (const ins of preparedInserts) {
+                  if (ins.useConflict && ins.quotedUniqueCols) {
+                    try {
+                      await client.query(
+                        `DROP INDEX IF EXISTS public."${ins.physicalTable}_sync_uidx"; DROP INDEX IF EXISTS public."${ins.physicalTable}_uidx"; CREATE UNIQUE INDEX IF NOT EXISTS "${ins.physicalTable}_sync_uidx" ON public."${ins.physicalTable}" (user_id, ${ins.quotedUniqueCols})`
+                      );
+                    } catch (idxErr) {
+                      console.warn(`[API/CHAT/DB] Could not create unique index for ${ins.physicalTable}:`, idxErr);
+                    }
+                  }
+
+                  const rowValuesList: string[] = [];
+                  const params: unknown[] = [userId];
+                  let paramIndex = 2;
+
+                  for (const row of ins.rows) {
+                    const rowParamPlaceholders: string[] = [];
+                    for (const val of row) {
+                      rowParamPlaceholders.push(`$${paramIndex}`);
+                      params.push(val);
+                      paramIndex++;
+                    }
+                    rowValuesList.push(`($1, ${rowParamPlaceholders.join(', ')})`);
+                  }
+
+                  const conflictClause = ins.useConflict && ins.quotedUniqueCols
+                    ? `ON CONFLICT (user_id, ${ins.quotedUniqueCols}) DO NOTHING`
+                    : `ON CONFLICT DO NOTHING`;
+
+                  const insertSql = `INSERT INTO public."${ins.physicalTable}" (user_id, ${ins.quotedCols}) VALUES ${rowValuesList.join(', ')} ${conflictClause} RETURNING id`;
+
+                  await client.query(insertSql, params);
+                  console.log(`[API/CHAT/DB] Successfully inserted/synced table ${ins.physicalTable} (${ins.rows.length} rows)`);
+                }
+
+                await client.query('COMMIT');
+              } catch (txErr) {
+                await client.query('ROLLBACK');
+                console.error('[API/CHAT/DB] Transaction error, rolled back:', txErr);
+                appendIncompleteWarning = true;
+              } finally {
+                client.release();
+              }
             }
           }
         }
+
+        let finalContentToSave = text && text.trim().length > 0 ? text : `⚠️ Gemini API Error: No text generated (Finish reason: ${finishReason || 'unknown'})`;
+        if (appendIncompleteWarning) {
+          finalContentToSave += "\n\n⚠️ *Incomplete prompt output — no data was appended to the database. Please retry.*";
+        }
+
+        const assistantMsgId = crypto.randomUUID();
+        await sql`
+          INSERT INTO messages (id, thread_id, role, content, sources) VALUES (${assistantMsgId}, ${threadId}, 'assistant', ${finalContentToSave}, ${JSON.stringify(fetchedSources)})
+        `;
       },
     });
 
