@@ -99,8 +99,34 @@ export default function DashboardPage() {
   const [copyTableData, setCopyTableData] = useState<boolean>(false);
   const [isDuplicating, setIsDuplicating] = useState<boolean>(false);
 
-  const [tableFilters, setTableFilters] = useState<Record<string, { query: string; column: string }>>({});
+  const [tableFilters, setTableFilters] = useState<Record<string, { draftColumn: string; draftQuery: string; chips: Array<{ id: string; column: string; columnLabel: string; value: string }> }>>({});
   const [tableSorts, setTableSorts] = useState<Record<string, { colIndex: number; direction: "asc" | "desc" } | null>>({});
+
+  const handleAddChip = (tableKey: string, t: { headers?: string[] }, safeCols: string[]) => {
+    const filterState = tableFilters[tableKey] || { draftColumn: "ALL", draftQuery: "", chips: [] };
+    const query = filterState.draftQuery.trim();
+    if (!query) return;
+
+    const col = filterState.draftColumn;
+    const colIndex = safeCols.indexOf(col);
+    const columnLabel = col === "ALL" ? "All Columns" : (t.headers && colIndex !== -1 ? t.headers[colIndex] : col);
+
+    const newChip = {
+      id: String(Date.now() + Math.random()),
+      column: col,
+      columnLabel,
+      value: query,
+    };
+
+    setTableFilters((prev) => ({
+      ...prev,
+      [tableKey]: {
+        ...filterState,
+        draftQuery: "",
+        chips: [...filterState.chips, newChip],
+      },
+    }));
+  };
 
   const compareTableValues = (a: string, b: string, direction: "asc" | "desc"): number => {
     const cleanA = (a || "").replace(/\*\*/g, "").trim();
@@ -1414,18 +1440,36 @@ export default function DashboardPage() {
                   const safeCols = Array.isArray(t.columns) ? t.columns : [];
                   const tableKey = t.physical_table || t.logical_name || String(idx);
 
-                  const filterState = tableFilters[tableKey] || { query: "", column: "ALL" };
+                  const filterState = tableFilters[tableKey] || { draftColumn: "ALL", draftQuery: "", chips: [] };
                   const sortState = tableSorts[tableKey] || null;
 
+                  const cleanVal = (val: unknown) => String(val ?? "").replace(/\*\*/g, "").toLowerCase();
+
                   const filteredRows = safeRows.filter((row) => {
-                    const q = filterState.query.toLowerCase().trim();
-                    if (!q) return true;
-                    if (filterState.column === "ALL") {
-                      return safeCols.some((col) => String(row[col] ?? "").toLowerCase().includes(q));
+                    for (const chip of filterState.chips) {
+                      const q = chip.value.toLowerCase().trim();
+                      if (!q) continue;
+                      if (chip.column === "ALL") {
+                        const matchAny = safeCols.some((col) => cleanVal(row[col]).includes(q));
+                        if (!matchAny) return false;
+                      } else {
+                        const cellVal = cleanVal(row[chip.column]);
+                        if (!cellVal.includes(q)) return false;
+                      }
                     }
-                    const colName = safeCols[Number(filterState.column)];
-                    if (!colName) return true;
-                    return String(row[colName] ?? "").toLowerCase().includes(q);
+
+                    const draftQ = filterState.draftQuery.toLowerCase().trim();
+                    if (draftQ) {
+                      if (filterState.draftColumn === "ALL") {
+                        const matchAny = safeCols.some((col) => cleanVal(row[col]).includes(draftQ));
+                        if (!matchAny) return false;
+                      } else {
+                        const cellVal = cleanVal(row[filterState.draftColumn]);
+                        if (!cellVal.includes(draftQ)) return false;
+                      }
+                    }
+
+                    return true;
                   });
 
                   const filteredAndSortedRows = [...filteredRows];
@@ -1448,9 +1492,6 @@ export default function DashboardPage() {
                           <h3 className="text-base font-bold text-white font-mono">{t.logical_name}</h3>
                         </div>
                         <div className="flex items-center gap-2">
-                          <span className="text-xs text-slate-400 font-mono">
-                            Showing {filteredAndSortedRows.length} of {safeRows.length} rows
-                          </span>
                           <button
                             type="button"
                             onClick={() => exportTableCSV(t.logical_name, safeCols, filteredAndSortedRows)}
@@ -1461,14 +1502,15 @@ export default function DashboardPage() {
                         </div>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-2.5 pt-1 pb-1">
+                      {/* Filter Toolbar pinned outside and above overflow-x-auto */}
+                      <div className="flex flex-wrap items-center gap-2 mb-2">
                         <select
-                          value={filterState.column}
+                          value={filterState.draftColumn}
                           onChange={(e) => {
                             const newCol = e.target.value;
                             setTableFilters((prev) => ({
                               ...prev,
-                              [tableKey]: { ...filterState, column: newCol },
+                              [tableKey]: { ...filterState, draftColumn: newCol },
                             }));
                           }}
                           className="rounded-lg bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
@@ -1477,44 +1519,92 @@ export default function DashboardPage() {
                           {safeCols.map((col, cIdx) => {
                             const headerLabel = (t.headers && t.headers[cIdx]) || col;
                             return (
-                              <option key={cIdx} value={String(cIdx)}>
+                              <option key={cIdx} value={col}>
                                 {headerLabel}
                               </option>
                             );
                           })}
                         </select>
 
-                        <div className="relative flex-1 min-w-[200px]">
-                          <input
-                            type="text"
-                            value={filterState.query}
-                            onChange={(e) => {
-                              const newQ = e.target.value;
+                        <input
+                          type="text"
+                          value={filterState.draftQuery}
+                          onChange={(e) => {
+                            const newQ = e.target.value;
+                            setTableFilters((prev) => ({
+                              ...prev,
+                              [tableKey]: { ...filterState, draftQuery: newQ },
+                            }));
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              handleAddChip(tableKey, t, safeCols);
+                            }
+                          }}
+                          placeholder="Filter value..."
+                          className="rounded-lg bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none flex-1 min-w-[180px]"
+                        />
+
+                        <button
+                          type="button"
+                          disabled={!filterState.draftQuery.trim()}
+                          onClick={() => handleAddChip(tableKey, t, safeCols)}
+                          className="shrink-0 rounded bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-40"
+                        >
+                          + Add Filter
+                        </button>
+
+                        <span className="text-xs text-slate-400 font-mono ml-1">
+                          Showing {filteredAndSortedRows.length} of {safeRows.length} rows
+                        </span>
+
+                        {(filterState.chips.length > 0 || filterState.draftQuery.length > 0) && (
+                          <button
+                            type="button"
+                            onClick={() => {
                               setTableFilters((prev) => ({
                                 ...prev,
-                                [tableKey]: { ...filterState, query: newQ },
+                                [tableKey]: { ...filterState, draftQuery: "", chips: [] },
                               }));
                             }}
-                            placeholder="Filter rows..."
-                            className="w-full rounded-lg bg-slate-900 border border-slate-700 pl-3 pr-8 py-1.5 text-xs text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
-                          />
-                          {filterState.query && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setTableFilters((prev) => ({
-                                  ...prev,
-                                  [tableKey]: { ...filterState, query: "" },
-                                }));
-                              }}
-                              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white text-xs font-bold"
-                              title="Clear filter"
-                            >
-                              ×
-                            </button>
-                          )}
-                        </div>
+                            className="text-xs text-slate-400 hover:text-white underline ml-auto"
+                          >
+                            Clear all
+                          </button>
+                        )}
                       </div>
+
+                      {/* Active Filter Chips Bar Directly Below the Toolbar */}
+                      {filterState.chips.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5 mb-2">
+                          {filterState.chips.map((chip) => (
+                            <span
+                              key={chip.id}
+                              className="inline-flex items-center gap-1.5 rounded-full bg-slate-900 border border-slate-700 px-2.5 py-1 text-xs text-slate-200"
+                            >
+                              <span className="font-medium text-indigo-300">{chip.columnLabel}:</span>
+                              <span>{chip.value}</span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setTableFilters((prev) => ({
+                                    ...prev,
+                                    [tableKey]: {
+                                      ...filterState,
+                                      chips: filterState.chips.filter((c) => c.id !== chip.id),
+                                    },
+                                  }));
+                                }}
+                                className="text-slate-400 hover:text-white font-bold ml-0.5"
+                                title="Remove filter chip"
+                              >
+                                ×
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      )}
 
                       <div className="overflow-x-auto rounded-xl border border-slate-800">
                         <table className="w-full border-collapse text-left text-xs font-mono">
