@@ -93,6 +93,7 @@ export default function DashboardPage() {
   const [transferTargetPrompt, setTransferTargetPrompt] = useState<{ id: number; title: string } | null>(null);
   const [selectedTransferUserId, setSelectedTransferUserId] = useState<string>("");
   const [isTransferring, setIsTransferring] = useState<boolean>(false);
+  const [visibleAiInstructionIds, setVisibleAiInstructionIds] = useState<Record<number, boolean>>({});
 
 
   const fetchUsers = async () => {
@@ -1097,6 +1098,21 @@ export default function DashboardPage() {
                           )}
                           {canManage && (
                             <>
+                              {p.prompt_text && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setVisibleAiInstructionIds((prev) => ({
+                                      ...prev,
+                                      [p.id]: !prev[p.id],
+                                    }));
+                                  }}
+                                  className="whitespace-nowrap shrink-0 px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white text-xs font-medium transition-all"
+                                  title="Toggle AI Instruction"
+                                >
+                                  {visibleAiInstructionIds[p.id] ? "Hide AI Instruction" : "AI Instruction"}
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => {
@@ -1159,8 +1175,8 @@ export default function DashboardPage() {
                           <span className="font-semibold">User Hint:</span> {p.user_instruction}
                         </p>
                       )}
-                      {canManage && p.prompt_text && (
-                        <p className="text-xs text-slate-300 whitespace-pre-wrap line-clamp-3 bg-slate-900/60 p-2.5 rounded-lg border border-slate-800">
+                      {canManage && visibleAiInstructionIds[p.id] && p.prompt_text && (
+                        <p className="text-xs text-slate-300 whitespace-pre-wrap max-h-48 overflow-y-auto bg-slate-900/60 p-2.5 rounded-lg border border-slate-800">
                           <span className="font-semibold text-slate-400">AI Instruction:</span> {p.prompt_text}
                         </p>
                       )}
