@@ -2,6 +2,30 @@ import { NextResponse } from 'next/server';
 import { sql, ensureTables } from '@/lib/db';
 import { auth } from '@/lib/auth/server';
 
+async function canManageTable(tableName: string, userId: string): Promise<boolean> {
+  const ADMIN_USER_IDS = (process.env.ADMIN_USER_IDS || '').split(',').map((s) => s.trim()).filter(Boolean);
+  if (ADMIN_USER_IDS.includes(userId)) {
+    return true;
+  }
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const res = await (sql as any).query(
+      `SELECT sp.manager_user_id, sp.user_id FROM prompt_tables pt JOIN saved_prompts sp ON pt.prompt_id = sp.id WHERE pt.physical_table = $1`,
+      [tableName]
+    );
+    const rows = Array.isArray(res) ? res : (res?.rows ?? []);
+    if (rows.length > 0) {
+      const r = rows[0];
+      const managerId = r.manager_user_id || r.user_id;
+      return managerId === userId;
+    }
+    return true;
+  } catch (err) {
+    console.error('canManageTable error:', err);
+    return false;
+  }
+}
+
 export async function GET(request: Request) {
   const { data: session } = await auth.getSession();
   const user = session?.user;
@@ -127,11 +151,14 @@ export async function GET(request: Request) {
 
       console.log(`[API/TABLES] Loaded: physicalTable=${meta.physical_table}, rows.length=${rows.length}`);
 
+      const canManage = await canManageTable(meta.physical_table, userId);
+
       results.push({
         ...meta,
         columns: dataColumns,
         headers,
         rows,
+        canManage,
       });
     } catch (err) {
       console.error(`Failed to fetch rows for table ${meta.physical_table}:`, err);
@@ -140,12 +167,73 @@ export async function GET(request: Request) {
         columns: [],
         headers: meta.headers,
         rows: [],
+        canManage: false,
       });
     }
   }
 
   return NextResponse.json({ tables: results });
 }
+
+export async function PATCH(request: Request) {
+  const { data: session } = await auth.getSession();
+  const user = session?.user;
+  if (!user?.id) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+
+  await ensureTables();
+  const userId = user.id;
+
+  const body = await request.json().catch(() => ({}));
+  const { table, rowId, updates } = body;
+
+  if (!table || rowId === undefined || !updates || typeof updates !== 'object') {
+    return NextResponse.json({ error: 'Invalid request payload (table, rowId, updates required)' }, { status: 400 });
+  }
+
+  const allowed = await canManageTable(table, userId);
+  if (!allowed) {
+    return NextResponse.json({ error: 'Forbidden: Only the prompt manager or database owner can edit this table' }, { status: 403 });
+  }
+
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const colRes = await (sql as any).query(
+      `SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1`,
+      [table]
+    );
+    const colRows = Array.isArray(colRes) ? colRes : (colRes?.rows ?? []);
+    const validCols = new Set(colRows.map((c: Record<string, unknown>) => String(c.column_name)));
+
+    const setClauses: string[] = [];
+    const params: unknown[] = [rowId];
+    let pIdx = 2;
+
+    for (const [col, val] of Object.entries(updates)) {
+      if (validCols.has(col) && !['id', 'user_id', 'created_at', 'updated_at'].includes(col)) {
+        setClauses.push(`"${col}" = $${pIdx}`);
+        params.push(val !== null && val !== undefined ? String(val) : '');
+        pIdx++;
+      }
+    }
+
+    if (setClauses.length === 0) {
+      return NextResponse.json({ error: 'No valid columns to update' }, { status: 400 });
+    }
+
+    const updateSql = `UPDATE public."${table}" SET ${setClauses.join(', ')} WHERE id = $1 RETURNING *`;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const updateRes = await (sql as any).query(updateSql, params);
+    const updatedRows = Array.isArray(updateRes) ? updateRes : (updateRes?.rows ?? []);
+
+    return NextResponse.json({ success: true, updatedRow: updatedRows[0] || null });
+  } catch (err) {
+    console.error('[API/TABLES PATCH] Error updating row:', err);
+    return NextResponse.json({ error: 'Failed to update row' }, { status: 500 });
+  }
+}
+
 export async function DELETE(request: Request) {
   const { data: session } = await auth.getSession();
   const user = session?.user;
@@ -159,9 +247,55 @@ export async function DELETE(request: Request) {
   const urlObj = new URL(request.url);
   const promptIdParam = urlObj.searchParams.get('promptId');
   const promptId = promptIdParam ? Number(promptIdParam) : null;
+  const tableParam = urlObj.searchParams.get('table');
+  const rowIdParam = urlObj.searchParams.get('rowId');
 
+  const ADMIN_USER_IDS = (process.env.ADMIN_USER_IDS || '').split(',').map((s) => s.trim()).filter(Boolean);
+  const isOwner = ADMIN_USER_IDS.includes(userId);
+
+  // Single-row deletion
+  if (tableParam && rowIdParam) {
+    const allowed = await canManageTable(tableParam, userId);
+    if (!allowed) {
+      return NextResponse.json({ error: 'Forbidden: Only the prompt manager or database owner can delete rows from this table' }, { status: 403 });
+    }
+
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      await (sql as any).query(
+        `DELETE FROM public."${tableParam}" WHERE id = $1`,
+        [Number(rowIdParam)]
+      );
+      return NextResponse.json({ success: true, deletedRowId: Number(rowIdParam) });
+    } catch (err) {
+      console.error('[API/TABLES DELETE] Error deleting row:', err);
+      return NextResponse.json({ error: 'Failed to delete row' }, { status: 500 });
+    }
+  }
+
+  // Clear All Tables for promptId
   if (!promptId) {
-    return NextResponse.json({ error: 'promptId is required' }, { status: 400 });
+    return NextResponse.json({ error: 'promptId or (table and rowId) is required' }, { status: 400 });
+  }
+
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const promptRes = await (sql as any).query(
+      `SELECT manager_user_id, user_id FROM saved_prompts WHERE id = $1`,
+      [promptId]
+    );
+    const promptRows = Array.isArray(promptRes) ? promptRes : (promptRes?.rows ?? []);
+    if (promptRows.length === 0) {
+      return NextResponse.json({ error: 'Prompt not found' }, { status: 404 });
+    }
+    const p = promptRows[0];
+    const managerId = p.manager_user_id || p.user_id;
+    if (!isOwner && managerId !== userId) {
+      return NextResponse.json({ error: 'Forbidden: Only the prompt manager or database owner can clear tables for this prompt' }, { status: 403 });
+    }
+  } catch (err) {
+    console.error('[API/TABLES DELETE] Prompt auth check error:', err);
+    return NextResponse.json({ error: 'Authorization check failed' }, { status: 500 });
   }
 
   // Query physical_table from prompt_tables

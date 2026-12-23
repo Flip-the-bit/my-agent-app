@@ -46,7 +46,7 @@ export default function DashboardPage() {
   const [isPromptLibraryOpen, setIsPromptLibraryOpen] = useState(false);
   const [isSavedTablesOpen, setIsSavedTablesOpen] = useState(false);
   const [selectedPromptTablesTarget, setSelectedPromptTablesTarget] = useState<{ promptId: number; promptTitle: string } | null>(null);
-  const [savedTables, setSavedTables] = useState<Array<{ prompt_id?: number; prompt_title: string; logical_name: string; physical_table: string; headers: string[]; unique_keys: string[]; columns: string[]; rows: Record<string, unknown>[] }>>([]);
+  const [savedTables, setSavedTables] = useState<Array<{ prompt_id?: number; prompt_title: string; logical_name: string; physical_table: string; headers: string[]; unique_keys: string[]; columns: string[]; rows: Record<string, unknown>[]; canManage?: boolean }>>([]);
   const [loadingTables, setLoadingTables] = useState(false);
 
   const fetchSavedTables = async (promptId?: number) => {
@@ -101,6 +101,45 @@ export default function DashboardPage() {
 
   const [tableFilters, setTableFilters] = useState<Record<string, { draftColumn: string; draftQuery: string; chips: Array<{ id: string; column: string; columnLabel: string; value: string }> }>>({});
   const [tableSorts, setTableSorts] = useState<Record<string, { colIndex: number; direction: "asc" | "desc" } | null>>({});
+  const [editingTableRowKey, setEditingTableRowKey] = useState<string | null>(null);
+  const [editRowData, setEditRowData] = useState<Record<string, string>>({});
+
+  const handleSaveRow = async (tableName: string, rowId: unknown, promptId?: number) => {
+    try {
+      const res = await fetch('/api/tables', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ table: tableName, rowId, updates: editRowData }),
+      });
+      if (res.ok) {
+        setEditingTableRowKey(null);
+        setEditRowData({});
+        fetchSavedTables(promptId);
+      } else {
+        const err = await res.json().catch(() => ({}));
+        alert(err.error || 'Failed to update row');
+      }
+    } catch (err) {
+      console.error('Failed to update row', err);
+    }
+  };
+
+  const handleDeleteRow = async (tableName: string, rowId: unknown, promptId?: number) => {
+    if (!window.confirm('Delete this row? This action cannot be undone.')) return;
+    try {
+      const res = await fetch(`/api/tables?table=${tableName}&rowId=${rowId}`, {
+        method: 'DELETE',
+      });
+      if (res.ok) {
+        fetchSavedTables(promptId);
+      } else {
+        const err = await res.json().catch(() => ({}));
+        alert(err.error || 'Failed to delete row');
+      }
+    } catch (err) {
+      console.error('Failed to delete row', err);
+    }
+  };
 
   const handleAddChip = (tableKey: string, t: { headers?: string[] }, safeCols: string[]) => {
     const filterState = tableFilters[tableKey] || { draftColumn: "ALL", draftQuery: "", chips: [] };
@@ -1388,7 +1427,7 @@ export default function DashboardPage() {
                 </div>
               </div>
               <div className="flex items-center gap-3">
-                {selectedPromptTablesTarget && savedTables.length > 0 && (
+                {selectedPromptTablesTarget && savedTables.length > 0 && savedTables.some((t) => t.canManage) && (
                   <button
                     type="button"
                     onClick={async () => {
@@ -1640,25 +1679,88 @@ export default function DashboardPage() {
                                   </th>
                                 );
                               })}
+                              {t.canManage && <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap">Actions</th>}
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-800 bg-slate-950/60">
                             {filteredAndSortedRows.length === 0 ? (
                               <tr>
-                                <td colSpan={safeCols.length || 1} className="px-3 py-4 text-center text-slate-500 text-xs">
+                                <td colSpan={(safeCols.length || 1) + (t.canManage ? 1 : 0)} className="px-3 py-4 text-center text-slate-500 text-xs">
                                   {safeRows.length === 0 ? "No rows saved yet — run this prompt to populate data." : "No matching rows found."}
                                 </td>
                               </tr>
                             ) : (
-                              filteredAndSortedRows.map((row, rIdx) => (
-                                <tr key={rIdx} className="hover:bg-slate-800/40 transition-colors">
-                                  {safeCols.map((col, cIdx) => (
-                                    <td key={cIdx} className="px-3 py-2 text-slate-300 truncate max-w-xs" title={String(row[col] ?? "")}>
-                                      {String(row[col] ?? "")}
-                                    </td>
-                                  ))}
-                                </tr>
-                              ))
+                              filteredAndSortedRows.map((row, rIdx) => {
+                                const rowKey = `${tableKey}-${row.id ?? rIdx}`;
+                                const isEditing = editingTableRowKey === rowKey;
+                                return (
+                                  <tr key={rIdx} className="hover:bg-slate-800/40 transition-colors">
+                                    {safeCols.map((col, cIdx) => (
+                                      <td key={cIdx} className="px-3 py-2 text-slate-300 truncate max-w-xs" title={String(row[col] ?? "")}>
+                                        {isEditing ? (
+                                          <input
+                                            type="text"
+                                            value={editRowData[col] !== undefined ? editRowData[col] : String(row[col] ?? "")}
+                                            onChange={(e) => setEditRowData({ ...editRowData, [col]: e.target.value })}
+                                            className="w-full rounded bg-slate-900 border border-slate-700 px-2 py-1 text-xs text-white focus:border-indigo-500 focus:outline-none"
+                                          />
+                                        ) : (
+                                          String(row[col] ?? "")
+                                        )}
+                                      </td>
+                                    ))}
+                                    {t.canManage && (
+                                      <td className="px-3 py-2 text-right whitespace-nowrap">
+                                        {isEditing ? (
+                                          <div className="flex items-center justify-end gap-1.5">
+                                            <button
+                                              type="button"
+                                              onClick={() => handleSaveRow(t.physical_table, row.id, selectedPromptTablesTarget?.promptId)}
+                                              className="rounded bg-emerald-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-emerald-500 transition-all"
+                                            >
+                                              Save
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setEditingTableRowKey(null);
+                                                setEditRowData({});
+                                              }}
+                                              className="rounded bg-slate-800 px-2 py-1 text-[11px] font-medium text-slate-300 hover:bg-slate-700 transition-all"
+                                            >
+                                              Cancel
+                                            </button>
+                                          </div>
+                                        ) : (
+                                          <div className="flex items-center justify-end gap-1.5">
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setEditingTableRowKey(rowKey);
+                                                const initial: Record<string, string> = {};
+                                                safeCols.forEach((col) => {
+                                                  initial[col] = String(row[col] ?? "");
+                                                });
+                                                setEditRowData(initial);
+                                              }}
+                                              className="rounded bg-slate-800 px-2 py-1 text-[11px] font-medium text-indigo-300 hover:bg-slate-700 hover:text-indigo-200 transition-all"
+                                            >
+                                              Edit
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => handleDeleteRow(t.physical_table, row.id, selectedPromptTablesTarget?.promptId)}
+                                              className="rounded bg-rose-500/10 border border-rose-500/30 px-2 py-1 text-[11px] font-medium text-rose-400 hover:bg-rose-500/20 transition-all"
+                                            >
+                                              Delete
+                                            </button>
+                                          </div>
+                                        )}
+                                      </td>
+                                    )}
+                                  </tr>
+                                );
+                              })
                             )}
                           </tbody>
                         </table>
