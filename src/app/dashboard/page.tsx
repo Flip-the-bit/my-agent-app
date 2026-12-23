@@ -935,7 +935,7 @@ export default function DashboardPage() {
 
       {isPromptLibraryOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-2xl max-h-[85vh] flex flex-col shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-5xl max-h-[85vh] flex flex-col shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200">
             <div className="flex items-center justify-between p-4 border-b border-slate-800">
               <div className="flex items-center gap-2">
                 <BookOpen className="h-5 w-5 text-indigo-400" />
@@ -1060,23 +1060,23 @@ export default function DashboardPage() {
                       ) : (
                         <>
 
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                          <span className="font-semibold text-sm text-white">{p.title}</span>
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="flex items-center gap-2 min-w-0 flex-1 truncate">
+                          <span className="font-semibold text-sm text-white truncate">{p.title}</span>
                           {p.is_shared && (
-                            <span className="rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 px-2 py-0.5 text-[10px] font-medium">
+                            <span className="rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 px-2 py-0.5 text-[10px] font-medium shrink-0">
                               Shared
                             </span>
                           )}
                         </div>
-                        <div className="flex items-center gap-1">
+                        <div className="flex flex-nowrap items-center gap-2 overflow-x-auto shrink-0 py-0.5">
                           <button
                             type="button"
                             onClick={() => {
                               setSelectedPrompt({ id: p.id, title: p.title, userInstruction: p.user_instruction });
                               setIsPromptLibraryOpen(false);
                             }}
-                            className="px-3 py-1 rounded-lg bg-indigo-600/20 text-indigo-300 hover:bg-indigo-600 hover:text-white text-xs font-medium transition-all"
+                            className="whitespace-nowrap shrink-0 px-2.5 py-1 rounded-lg bg-indigo-600/20 text-indigo-300 hover:bg-indigo-600 hover:text-white text-xs font-medium transition-all"
                           >
                             Use
                           </button>
@@ -1089,7 +1089,7 @@ export default function DashboardPage() {
                                 setIsSavedTablesOpen(true);
                                 fetchSavedTables(p.id);
                               }}
-                              className="px-2.5 py-1 rounded-lg bg-emerald-600/20 text-emerald-300 hover:bg-emerald-600 hover:text-white text-xs font-medium transition-all"
+                              className="whitespace-nowrap shrink-0 px-2.5 py-1 rounded-lg bg-emerald-600/20 text-emerald-300 hover:bg-emerald-600 hover:text-white text-xs font-medium transition-all"
                               title="View Associated Tables"
                             >
                               Tables ({p.associatedTables.length})
@@ -1105,15 +1105,15 @@ export default function DashboardPage() {
                                   setEditPromptText(p.prompt_text || "");
                                   setEditUserInstruction(p.user_instruction || "");
                                 }}
-                                className="p-1.5 text-slate-400 hover:text-indigo-400 transition-colors rounded"
+                                className="whitespace-nowrap shrink-0 px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-indigo-400 transition-colors text-xs font-medium"
                                 title="Edit prompt"
                               >
-                                <Pencil className="h-3.5 w-3.5" />
+                                Edit
                               </button>
                               <button
                                 type="button"
                                 onClick={() => handleCopyPrompt(p.id)}
-                                className="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white text-xs font-medium transition-all"
+                                className="whitespace-nowrap shrink-0 px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white text-xs font-medium transition-all"
                                 title="Copy / Duplicate prompt"
                               >
                                 Copy
@@ -1121,7 +1121,7 @@ export default function DashboardPage() {
                               <button
                                 type="button"
                                 onClick={() => handleToggleShare(p.id, p.is_shared)}
-                                className={`px-2 py-1 rounded-lg text-xs font-medium transition-all ${
+                                className={`whitespace-nowrap shrink-0 px-2.5 py-1 rounded-lg text-xs font-medium transition-all ${
                                   p.is_shared
                                     ? "bg-emerald-600/20 text-emerald-300 hover:bg-emerald-600 hover:text-white"
                                     : "bg-slate-800 text-slate-400 hover:bg-slate-700 hover:text-white"
@@ -1137,7 +1137,7 @@ export default function DashboardPage() {
                                   setSelectedTransferUserId("");
                                   await fetchUsers();
                                 }}
-                                className="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white text-xs font-medium transition-all"
+                                className="whitespace-nowrap shrink-0 px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white text-xs font-medium transition-all"
                                 title="Transfer Management"
                               >
                                 Transfer
@@ -1145,10 +1145,10 @@ export default function DashboardPage() {
                               <button
                                 type="button"
                                 onClick={() => handleDeletePrompt(p.id)}
-                                className="p-1.5 text-slate-400 hover:text-rose-400 transition-colors rounded"
+                                className="whitespace-nowrap shrink-0 px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 hover:bg-rose-500/10 hover:text-rose-400 transition-colors text-xs font-medium"
                                 title="Delete prompt"
                               >
-                                <Trash2 className="h-3.5 w-3.5" />
+                                Delete
                               </button>
                             </>
                           )}
