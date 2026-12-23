@@ -146,5 +146,56 @@ export async function GET(request: Request) {
 
   return NextResponse.json({ tables: results });
 }
+export async function DELETE(request: Request) {
+  const { data: session } = await auth.getSession();
+  const user = session?.user;
+  if (!user?.id) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+
+  await ensureTables();
+  const userId = user.id;
+
+  const urlObj = new URL(request.url);
+  const promptIdParam = urlObj.searchParams.get('promptId');
+  const promptId = promptIdParam ? Number(promptIdParam) : null;
+
+  if (!promptId) {
+    return NextResponse.json({ error: 'promptId is required' }, { status: 400 });
+  }
+
+  // Query physical_table from prompt_tables
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const ptRes = await (sql as any).query(
+    `SELECT physical_table FROM prompt_tables WHERE prompt_id = $1`,
+    [promptId]
+  );
+  const tables = Array.isArray(ptRes) ? ptRes : (ptRes?.rows ?? []);
+
+  const tablePattern = /^prompt_[0-9]+_[a-z0-9_]+$/;
+  let clearedCount = 0;
+
+  for (const t of tables) {
+    const physicalTable = String(t.physical_table);
+    if (tablePattern.test(physicalTable)) {
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        await (sql as any).query(
+          `DELETE FROM public."${physicalTable}" WHERE user_id = $1`,
+          [userId]
+        );
+        clearedCount++;
+      } catch (err) {
+        console.error(`[API/TABLES] Error clearing table ${physicalTable}:`, err);
+      }
+    } else {
+      console.warn(`[API/TABLES] Skipped clearing table due to invalid name format: ${physicalTable}`);
+    }
+  }
+
+  console.log(`[API/TABLES] Cleared all tables for prompt ${promptId}`);
+  return NextResponse.json({ success: true, clearedCount });
+}
+
 
 

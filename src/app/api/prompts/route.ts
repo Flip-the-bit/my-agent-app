@@ -156,6 +156,8 @@ export async function provisionPromptTables(promptId: number, promptText: string
         await sql.query(addColSql);
       }
 
+      await sql.query(`DROP INDEX IF EXISTS public."${physicalTable}_uidx"; DROP INDEX IF EXISTS public."${physicalTable}_sync_uidx";`);
+
       const uniqueColsSql = safeUniqueCols.map((c) => `"${c}"`).join(", ");
       const uidxName = `${physicalTable}_uidx`.substring(0, 63);
       const createIndexSql = `CREATE UNIQUE INDEX IF NOT EXISTS "${uidxName}" ON public."${physicalTable}" (user_id, ${uniqueColsSql});`;

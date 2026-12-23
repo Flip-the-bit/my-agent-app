@@ -1335,6 +1335,33 @@ export default function DashboardPage() {
                   </h2>
                 </div>
               </div>
+              <div className="flex items-center gap-3">
+                {selectedPromptTablesTarget && savedTables.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!window.confirm(`Clear all saved rows from all tables associated with "${selectedPromptTablesTarget.promptTitle}"?\n\nThis will delete all your stored data rows for this prompt (table structures will be kept). This action cannot be undone.`)) return;
+                      try {
+                        const res = await fetch(`/api/tables?promptId=${selectedPromptTablesTarget.promptId}`, {
+                          method: 'DELETE',
+                        });
+                        if (res.ok) {
+                          fetchSavedTables(selectedPromptTablesTarget.promptId);
+                          alert('All tables for this prompt have been cleared successfully.');
+                        } else {
+                          const err = await res.json().catch(() => ({}));
+                          alert(err.error || 'Failed to clear tables');
+                        }
+                      } catch (err) {
+                        console.error('Failed to clear tables', err);
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-400 hover:bg-rose-500/20 text-xs font-semibold transition-all"
+                  >
+                    Clear All Tables
+                  </button>
+                )}
+              </div>
               <button
                 onClick={() => {
                   setIsSavedTablesOpen(false);

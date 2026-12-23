@@ -497,10 +497,10 @@ export async function POST(request: Request) {
 
               if (useConflict && quotedUniqueCols.length > 0) {
                 try {
-                  // Ensure unique index exists on conflict columns
+                  // Drop old index if any and ensure full composite unique index exists on conflict columns
                   // eslint-disable-next-line @typescript-eslint/no-explicit-any
                   await (sql as any).unsafe(
-                    `CREATE UNIQUE INDEX IF NOT EXISTS "${physicalTable}_sync_uidx" ON public."${physicalTable}" (user_id, ${quotedUniqueCols})`
+                    `DROP INDEX IF EXISTS public."${physicalTable}_sync_uidx"; DROP INDEX IF EXISTS public."${physicalTable}_uidx"; CREATE UNIQUE INDEX IF NOT EXISTS "${physicalTable}_sync_uidx" ON public."${physicalTable}" (user_id, ${quotedUniqueCols})`
                   );
                 } catch (idxErr) {
                   console.warn(`[API/CHAT/DB] Could not create unique index for ${physicalTable}:`, idxErr);
