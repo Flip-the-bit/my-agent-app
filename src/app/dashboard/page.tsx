@@ -95,6 +95,10 @@ export default function DashboardPage() {
   const [isTransferring, setIsTransferring] = useState<boolean>(false);
   const [visibleAiInstructionIds, setVisibleAiInstructionIds] = useState<Record<number, boolean>>({});
 
+  const [duplicateTargetPrompt, setDuplicateTargetPrompt] = useState<{ id: number; title: string; tableCount: number } | null>(null);
+  const [copyTableData, setCopyTableData] = useState<boolean>(false);
+  const [isDuplicating, setIsDuplicating] = useState<boolean>(false);
+
 
   const fetchUsers = async () => {
     try {
@@ -176,16 +180,21 @@ export default function DashboardPage() {
     }
   };
 
-  const handleCopyPrompt = async (id: number) => {
+  const handleCopyPrompt = async (id: number, withTableData = false) => {
+    setIsDuplicating(true);
     try {
       const res = await fetch("/api/prompts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ duplicateFromId: id }),
+        body: JSON.stringify({ duplicateFromId: id, copyTableData: withTableData }),
       });
       if (res.ok) {
         const duplicated = await res.json();
         setPrompts((prev) => [duplicated, ...prev]);
+        fetchPrompts();
+        fetchSavedTables();
+        setDuplicateTargetPrompt(null);
+        setCopyTableData(false);
         alert("Prompt copied to your library!");
       } else {
         const err = await res.json().catch(() => ({}));
@@ -193,6 +202,8 @@ export default function DashboardPage() {
       }
     } catch (err) {
       console.error("Failed to copy prompt", err);
+    } finally {
+      setIsDuplicating(false);
     }
   };
 
@@ -242,14 +253,19 @@ export default function DashboardPage() {
     }
   };
 
-  const handleDeletePrompt = async (id: number) => {
-    if (!window.confirm("Delete this saved prompt permanently?")) return;
+  const handleDeletePrompt = async (promptObj: { id: number; title: string }) => {
+    if (!window.confirm(`Delete prompt "${promptObj.title}"?\n\nWARNING: This will also permanently DROP all associated database tables and delete all saved rows belonging to this prompt. This action cannot be undone.`)) return;
     try {
-      const res = await fetch(`/api/prompts/${id}`, {
+      const res = await fetch(`/api/prompts/${promptObj.id}`, {
         method: "DELETE",
       });
       if (res.ok) {
-        setPrompts((prev) => prev.filter((p) => p.id !== id));
+        setPrompts((prev) => prev.filter((p) => p.id !== promptObj.id));
+        fetchPrompts();
+        fetchSavedTables();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        alert(err.error || "Failed to delete prompt");
       }
     } catch (err) {
       console.error("Failed to delete prompt", err);
@@ -1128,7 +1144,15 @@ export default function DashboardPage() {
                               </button>
                               <button
                                 type="button"
-                                onClick={() => handleCopyPrompt(p.id)}
+                                onClick={() => {
+                                  const tableCount = p.associatedTables ? p.associatedTables.length : 0;
+                                  if (tableCount > 0) {
+                                    setDuplicateTargetPrompt({ id: p.id, title: p.title, tableCount });
+                                    setCopyTableData(true);
+                                  } else {
+                                    handleCopyPrompt(p.id, false);
+                                  }
+                                }}
                                 className="whitespace-nowrap shrink-0 px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white text-xs font-medium transition-all"
                                 title="Copy / Duplicate prompt"
                               >
@@ -1160,7 +1184,7 @@ export default function DashboardPage() {
                               </button>
                               <button
                                 type="button"
-                                onClick={() => handleDeletePrompt(p.id)}
+                                onClick={() => handleDeletePrompt({ id: p.id, title: p.title })}
                                 className="whitespace-nowrap shrink-0 px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 hover:bg-rose-500/10 hover:text-rose-400 transition-colors text-xs font-medium"
                                 title="Delete prompt"
                               >
@@ -1252,6 +1276,53 @@ export default function DashboardPage() {
         </div>
       )}
 
+      {duplicateTargetPrompt && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md p-6 shadow-2xl space-y-4 animate-in fade-in zoom-in-95 duration-200">
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-bold text-white">Duplicate Prompt</h3>
+              <button
+                onClick={() => setDuplicateTargetPrompt(null)}
+                className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="space-y-3">
+              <p className="text-sm text-slate-300">
+                Prompt: <span className="font-semibold text-white">{duplicateTargetPrompt.title}</span> ({duplicateTargetPrompt.tableCount} associated {duplicateTargetPrompt.tableCount === 1 ? 'table' : 'tables'})
+              </p>
+              <label className="flex items-center gap-3 p-3 rounded-xl bg-slate-950/80 border border-slate-800 cursor-pointer hover:border-indigo-500/40 transition-all">
+                <input
+                  type="checkbox"
+                  checked={copyTableData}
+                  onChange={(e) => setCopyTableData(e.target.checked)}
+                  className="h-4 w-4 rounded border-slate-700 bg-slate-900 text-indigo-600 focus:ring-indigo-500"
+                />
+                <span className="text-sm font-medium text-slate-200">Also copy existing table data</span>
+              </label>
+            </div>
+            <div className="flex justify-end gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setDuplicateTargetPrompt(null)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-300 hover:text-white transition-all"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => handleCopyPrompt(duplicateTargetPrompt.id, copyTableData)}
+                disabled={isDuplicating}
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white shadow transition-all disabled:opacity-50 flex items-center gap-2"
+              >
+                {isDuplicating && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                <span>Duplicate Prompt</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {isSavedTablesOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
           <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-4xl max-h-[85vh] flex flex-col shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200">

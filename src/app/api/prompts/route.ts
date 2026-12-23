@@ -314,6 +314,7 @@ export async function POST(request: Request) {
   const adminOwner = isDatabaseOwner(userId);
   const body = await request.json().catch(() => ({}));
   const duplicateFromId = (body as { duplicateFromId?: number | string }).duplicateFromId;
+  const copyTableData = Boolean((body as { copyTableData?: boolean }).copyTableData);
 
   if (duplicateFromId) {
     const sourcePrompt = await sql`
@@ -339,6 +340,64 @@ export async function POST(request: Request) {
     if (row.prompt_text) {
       await provisionPromptTables(row.id, row.prompt_text);
     }
+
+    if (copyTableData) {
+      const sourceTables = await sql`
+        SELECT logical_name, physical_table FROM prompt_tables WHERE prompt_id = ${source.id}
+      `;
+      const targetTables = await sql`
+        SELECT logical_name, physical_table FROM prompt_tables WHERE prompt_id = ${row.id}
+      `;
+      const targetMap = new Map<string, string>();
+      for (const t of targetTables) {
+        targetMap.set(String(t.logical_name), String(t.physical_table));
+      }
+
+      const tablePattern = /^prompt_[0-9]+_[a-z0-9_]+$/;
+
+      for (const st of sourceTables) {
+        const logicalName = String(st.logical_name);
+        const sourceTable = String(st.physical_table);
+        const targetTable = targetMap.get(logicalName);
+
+        if (!targetTable) continue;
+
+        if (!tablePattern.test(sourceTable) || !tablePattern.test(targetTable)) {
+          console.warn(`[PROMPTS] Skipped cloning table data due to invalid physical table name format: ${sourceTable} -> ${targetTable}`);
+          continue;
+        }
+
+        const infoCheck = await sql`
+          SELECT table_name FROM information_schema.tables 
+          WHERE table_schema = 'public' AND table_name IN (${sourceTable}, ${targetTable})
+        `;
+        const foundNames = new Set(infoCheck.map((r) => String(r.table_name)));
+        if (!foundNames.has(sourceTable) || !foundNames.has(targetTable)) {
+          console.warn(`[PROMPTS] Skipped cloning table data because tables do not exist in information_schema: ${sourceTable} -> ${targetTable}`);
+          continue;
+        }
+
+        const colsResult = await sql`
+          SELECT column_name FROM information_schema.columns 
+          WHERE table_schema = 'public' AND table_name = ${sourceTable} 
+            AND column_name NOT IN ('id', 'created_at', 'updated_at')
+          ORDER BY ordinal_position ASC
+        `;
+        const columns = colsResult.map((r) => String(r.column_name));
+        if (columns.length === 0) continue;
+
+        const quotedCols = columns.map((c) => `"${c}"`).join(", ");
+
+        try {
+          const querySql = `INSERT INTO public."${targetTable}" (${quotedCols}) SELECT ${quotedCols} FROM public."${sourceTable}" WHERE user_id = $1 ORDER BY id ASC`;
+          await sql.query(querySql, [userId]);
+          console.log(`[PROMPTS] Cloned table data from ${sourceTable} to ${targetTable}`);
+        } catch (cloneErr) {
+          console.error(`[PROMPTS] Error cloning table data from ${sourceTable} to ${targetTable}:`, cloneErr);
+        }
+      }
+    }
+
     const managerId = row.manager_user_id || row.user_id;
     const canManage = managerId === userId || isDatabaseOwner(userId);
     return NextResponse.json(
