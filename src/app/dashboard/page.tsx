@@ -45,13 +45,15 @@ export default function DashboardPage() {
   const [prompts, setPrompts] = useState<Array<{ id: number; title: string; prompt_text: string | null; user_instruction: string; created_at: string; updated_at: string; canManage: boolean; is_shared: boolean; manager_user_id: string; associatedTables?: Array<{ logical_name: string; physical_table: string; unique_keys: unknown; headers: unknown }> }>>([]);
   const [isPromptLibraryOpen, setIsPromptLibraryOpen] = useState(false);
   const [isSavedTablesOpen, setIsSavedTablesOpen] = useState(false);
-  const [savedTables, setSavedTables] = useState<Array<{ prompt_title: string; logical_name: string; physical_table: string; headers: string[]; unique_keys: string[]; columns: string[]; rows: Record<string, unknown>[] }>>([]);
+  const [selectedPromptTablesTarget, setSelectedPromptTablesTarget] = useState<{ promptId: number; promptTitle: string } | null>(null);
+  const [savedTables, setSavedTables] = useState<Array<{ prompt_id?: number; prompt_title: string; logical_name: string; physical_table: string; headers: string[]; unique_keys: string[]; columns: string[]; rows: Record<string, unknown>[] }>>([]);
   const [loadingTables, setLoadingTables] = useState(false);
 
-  const fetchSavedTables = async () => {
+  const fetchSavedTables = async (promptId?: number) => {
     setLoadingTables(true);
     try {
-      const res = await fetch("/api/tables");
+      const url = promptId ? `/api/tables?promptId=${promptId}` : "/api/tables";
+      const res = await fetch(url);
       if (res.ok) {
         const data = await res.json();
         setSavedTables(data.tables || []);
@@ -912,18 +914,6 @@ export default function DashboardPage() {
                 <BookOpen className="h-4 w-4 text-indigo-400" />
                 <span className="hidden sm:inline">Prompts</span>
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setIsSavedTablesOpen(true);
-                  fetchSavedTables();
-                }}
-                className="flex items-center gap-2 rounded-2xl bg-slate-900 border border-slate-800 px-4 py-3.5 text-sm font-medium text-slate-300 hover:text-white hover:bg-slate-800 transition-all shrink-0 shadow-inner"
-                title="Open Saved Tables Viewer"
-              >
-                <Globe className="h-4 w-4 text-emerald-400" />
-                <span className="hidden sm:inline">Saved Tables</span>
-              </button>
               <input
                 type="text"
                 value={input}
@@ -1090,6 +1080,21 @@ export default function DashboardPage() {
                           >
                             Use
                           </button>
+                          {p.associatedTables && p.associatedTables.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedPromptTablesTarget({ promptId: p.id, promptTitle: p.title });
+                                setIsPromptLibraryOpen(false);
+                                setIsSavedTablesOpen(true);
+                                fetchSavedTables(p.id);
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-emerald-600/20 text-emerald-300 hover:bg-emerald-600 hover:text-white text-xs font-medium transition-all"
+                              title="View Associated Tables"
+                            >
+                              Tables ({p.associatedTables.length})
+                            </button>
+                          )}
                           {canManage && (
                             <>
                               <button
@@ -1237,10 +1242,17 @@ export default function DashboardPage() {
             <div className="flex items-center justify-between p-4 border-b border-slate-800">
               <div className="flex items-center gap-2">
                 <Globe className="h-5 w-5 text-emerald-400" />
-                <h2 className="text-lg font-bold text-white">Saved Tables Viewer</h2>
+                <div>
+                  <h2 className="text-lg font-bold text-white">
+                    {selectedPromptTablesTarget ? `Tables for: ${selectedPromptTablesTarget.promptTitle}` : "Saved Tables Viewer"}
+                  </h2>
+                </div>
               </div>
               <button
-                onClick={() => setIsSavedTablesOpen(false)}
+                onClick={() => {
+                  setIsSavedTablesOpen(false);
+                  setSelectedPromptTablesTarget(null);
+                }}
                 className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors"
               >
                 <X className="h-5 w-5" />

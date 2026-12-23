@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { sql, ensureTables } from '@/lib/db';
 import { auth } from '@/lib/auth/server';
 
-export async function GET() {
+export async function GET(request: Request) {
   const { data: session } = await auth.getSession();
   const user = session?.user;
   if (!user?.id) {
@@ -11,6 +11,10 @@ export async function GET() {
 
   await ensureTables();
   const userId = user.id;
+
+  const urlObj = new URL(request.url);
+  const promptIdParam = urlObj.searchParams.get('promptId');
+  const targetPromptId = promptIdParam ? Number(promptIdParam) : null;
 
   // Query prompt_tables joined with saved_prompts
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -25,25 +29,30 @@ export async function GET() {
       sp.title AS prompt_title
     FROM prompt_tables pt
     JOIN saved_prompts sp ON pt.prompt_id = sp.id
+    ${targetPromptId ? 'WHERE pt.prompt_id = $1' : ''}
     ORDER BY pt.created_at DESC
-  `);
+  `, targetPromptId ? [targetPromptId] : []);
   const ptRecords = Array.isArray(ptRes) ? ptRes : (ptRes?.rows ?? []);
 
-  // Also query any legacy custom_% tables or tables matching prompt_%
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const dbRes = await (sql as any).query(`
-    SELECT table_name 
-    FROM information_schema.tables 
-    WHERE table_schema = 'public' 
-      AND (table_name LIKE 'prompt_%' OR table_name LIKE 'custom_%')
-      AND table_name != 'prompt_tables'
-  `);
-  const dbTables = Array.isArray(dbRes) ? dbRes : (dbRes?.rows ?? []);
+  // Also query any legacy custom_% tables or tables matching prompt_% if no targetPromptId
+  let dbTables: Array<Record<string, unknown>> = [];
+  if (!targetPromptId) {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const dbRes = await (sql as any).query(`
+      SELECT table_name 
+      FROM information_schema.tables 
+      WHERE table_schema = 'public' 
+        AND (table_name LIKE 'prompt_%' OR table_name LIKE 'custom_%')
+        AND table_name != 'prompt_tables'
+    `);
+    dbTables = Array.isArray(dbRes) ? dbRes : (dbRes?.rows ?? []);
+  }
 
-  const physicalTableMap = new Map<string, { prompt_title: string; logical_name: string; physical_table: string; headers: string[]; unique_keys: string[] }>();
+  const physicalTableMap = new Map<string, { prompt_id?: number; prompt_title: string; logical_name: string; physical_table: string; headers: string[]; unique_keys: string[] }>();
 
   for (const r of ptRecords) {
     physicalTableMap.set(String(r.physical_table), {
+      prompt_id: Number(r.prompt_id),
       prompt_title: String(r.prompt_title || 'Prompt # ' + r.prompt_id),
       logical_name: String(r.logical_name),
       physical_table: String(r.physical_table),
