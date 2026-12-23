@@ -99,6 +99,32 @@ export default function DashboardPage() {
   const [copyTableData, setCopyTableData] = useState<boolean>(false);
   const [isDuplicating, setIsDuplicating] = useState<boolean>(false);
 
+  const [tableFilters, setTableFilters] = useState<Record<string, { query: string; column: string }>>({});
+  const [tableSorts, setTableSorts] = useState<Record<string, { colIndex: number; direction: "asc" | "desc" } | null>>({});
+
+  const compareTableValues = (a: string, b: string, direction: "asc" | "desc"): number => {
+    const cleanA = (a || "").replace(/\*\*/g, "").trim();
+    const cleanB = (b || "").replace(/\*\*/g, "").trim();
+
+    const numMatchA = cleanA.match(/^-?\d+(\.\d+)?/);
+    const numMatchB = cleanB.match(/^-?\d+(\.\d+)?/);
+
+    let res = 0;
+    if (numMatchA && numMatchB) {
+      const numA = parseFloat(numMatchA[0]);
+      const numB = parseFloat(numMatchB[0]);
+      if (!isNaN(numA) && !isNaN(numB)) {
+        res = numA - numB;
+      } else {
+        res = cleanA.localeCompare(cleanB, undefined, { numeric: true, sensitivity: 'base' });
+      }
+    } else {
+      res = cleanA.localeCompare(cleanB, undefined, { numeric: true, sensitivity: 'base' });
+    }
+
+    return direction === "asc" ? res : -res;
+  };
+
 
   const fetchUsers = async () => {
     try {
@@ -1386,18 +1412,48 @@ export default function DashboardPage() {
                 savedTables.map((t, idx) => {
                   const safeRows = Array.isArray(t.rows) ? t.rows : [];
                   const safeCols = Array.isArray(t.columns) ? t.columns : [];
+                  const tableKey = t.physical_table || t.logical_name || String(idx);
+
+                  const filterState = tableFilters[tableKey] || { query: "", column: "ALL" };
+                  const sortState = tableSorts[tableKey] || null;
+
+                  const filteredRows = safeRows.filter((row) => {
+                    const q = filterState.query.toLowerCase().trim();
+                    if (!q) return true;
+                    if (filterState.column === "ALL") {
+                      return safeCols.some((col) => String(row[col] ?? "").toLowerCase().includes(q));
+                    }
+                    const colName = safeCols[Number(filterState.column)];
+                    if (!colName) return true;
+                    return String(row[colName] ?? "").toLowerCase().includes(q);
+                  });
+
+                  const filteredAndSortedRows = [...filteredRows];
+                  if (sortState !== null) {
+                    const colName = safeCols[sortState.colIndex];
+                    if (colName) {
+                      filteredAndSortedRows.sort((rA, rB) => {
+                        const valA = String(rA[colName] ?? "");
+                        const valB = String(rB[colName] ?? "");
+                        return compareTableValues(valA, valB, sortState.direction);
+                      });
+                    }
+                  }
+
                   return (
                     <div key={idx} className="rounded-xl bg-slate-800/40 border border-slate-700/60 p-4 space-y-3">
-                      <div className="flex items-center justify-between">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                         <div>
                           <span className="text-xs uppercase tracking-wider text-indigo-400 font-semibold">{t.prompt_title}</span>
                           <h3 className="text-base font-bold text-white font-mono">{t.logical_name}</h3>
                         </div>
                         <div className="flex items-center gap-2">
-                          <span className="text-xs text-slate-400 font-mono">({safeRows.length} rows)</span>
+                          <span className="text-xs text-slate-400 font-mono">
+                            Showing {filteredAndSortedRows.length} of {safeRows.length} rows
+                          </span>
                           <button
                             type="button"
-                            onClick={() => exportTableCSV(t.logical_name, safeCols, safeRows)}
+                            onClick={() => exportTableCSV(t.logical_name, safeCols, filteredAndSortedRows)}
                             className="flex items-center gap-1 rounded-lg bg-emerald-600/20 border border-emerald-500/40 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-600 hover:text-white transition-all"
                           >
                             Export CSV
@@ -1405,24 +1461,106 @@ export default function DashboardPage() {
                         </div>
                       </div>
 
+                      <div className="flex flex-wrap items-center gap-2.5 pt-1 pb-1">
+                        <select
+                          value={filterState.column}
+                          onChange={(e) => {
+                            const newCol = e.target.value;
+                            setTableFilters((prev) => ({
+                              ...prev,
+                              [tableKey]: { ...filterState, column: newCol },
+                            }));
+                          }}
+                          className="rounded-lg bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
+                        >
+                          <option value="ALL">All Columns</option>
+                          {safeCols.map((col, cIdx) => {
+                            const headerLabel = (t.headers && t.headers[cIdx]) || col;
+                            return (
+                              <option key={cIdx} value={String(cIdx)}>
+                                {headerLabel}
+                              </option>
+                            );
+                          })}
+                        </select>
+
+                        <div className="relative flex-1 min-w-[200px]">
+                          <input
+                            type="text"
+                            value={filterState.query}
+                            onChange={(e) => {
+                              const newQ = e.target.value;
+                              setTableFilters((prev) => ({
+                                ...prev,
+                                [tableKey]: { ...filterState, query: newQ },
+                              }));
+                            }}
+                            placeholder="Filter rows..."
+                            className="w-full rounded-lg bg-slate-900 border border-slate-700 pl-3 pr-8 py-1.5 text-xs text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+                          />
+                          {filterState.query && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setTableFilters((prev) => ({
+                                  ...prev,
+                                  [tableKey]: { ...filterState, query: "" },
+                                }));
+                              }}
+                              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white text-xs font-bold"
+                              title="Clear filter"
+                            >
+                              ×
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
                       <div className="overflow-x-auto rounded-xl border border-slate-800">
                         <table className="w-full border-collapse text-left text-xs font-mono">
                           <thead className="bg-slate-900 text-slate-300 uppercase tracking-wider border-b border-slate-800">
                             <tr>
-                              {safeCols.map((col, cIdx) => (
-                                <th key={cIdx} className="px-3 py-2.5 font-semibold">{col}</th>
-                              ))}
+                              {safeCols.map((col, cIdx) => {
+                                const headerLabel = (t.headers && t.headers[cIdx]) || col;
+                                const isSorted = sortState && sortState.colIndex === cIdx;
+                                const direction = isSorted ? sortState.direction : null;
+                                return (
+                                  <th
+                                    key={cIdx}
+                                    onClick={() => {
+                                      setTableSorts((prev) => {
+                                        const current = prev[tableKey];
+                                        if (!current || current.colIndex !== cIdx) {
+                                          return { ...prev, [tableKey]: { colIndex: cIdx, direction: "asc" } };
+                                        }
+                                        if (current.direction === "asc") {
+                                          return { ...prev, [tableKey]: { colIndex: cIdx, direction: "desc" } };
+                                        }
+                                        return { ...prev, [tableKey]: null };
+                                      });
+                                    }}
+                                    className="px-3 py-2.5 font-semibold cursor-pointer select-none hover:bg-slate-800 transition-colors whitespace-nowrap"
+                                  >
+                                    <div className="flex items-center gap-1.5">
+                                      <span>{headerLabel}</span>
+                                      <span className="text-[10px] text-indigo-400">
+                                        {direction === "asc" ? "▲" : direction === "desc" ? "▼" : ""}
+                                      </span>
+                                    </div>
+                                  </th>
+                                );
+                              })}
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-800 bg-slate-950/60">
-                            {safeRows.length === 0 ? (
+                            {filteredAndSortedRows.length === 0 ? (
                               <tr>
                                 <td colSpan={safeCols.length || 1} className="px-3 py-4 text-center text-slate-500 text-xs">
-                                  No rows saved yet — run this prompt to populate data.
+                                  {safeRows.length === 0 ? "No rows saved yet — run this prompt to populate data." : "No matching rows found."}
                                 </td>
                               </tr>
                             ) : (
-                              safeRows.map((row, rIdx) => (
+                              filteredAndSortedRows.map((row, rIdx) => (
                                 <tr key={rIdx} className="hover:bg-slate-800/40 transition-colors">
                                   {safeCols.map((col, cIdx) => (
                                     <td key={cIdx} className="px-3 py-2 text-slate-300 truncate max-w-xs" title={String(row[col] ?? "")}>
