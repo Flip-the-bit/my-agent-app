@@ -42,7 +42,8 @@ export async function PATCH(
 
   const body = await request.json().catch(() => ({}));
   const title = (body as { title?: string }).title?.trim() || null;
-  const promptText = (body as { prompt_text?: string }).prompt_text?.trim() || null;
+  const promptTextProvided = (body as { prompt_text?: unknown }).prompt_text !== undefined;
+  const promptText = promptTextProvided ? (body as { prompt_text?: string }).prompt_text?.trim() || null : null;
   const userInstruction = (body as { user_instruction?: string }).user_instruction?.trim() ?? null;
   const isShared = (body as { is_shared?: boolean }).is_shared;
   const transferToUserId = (body as { transferToUserId?: string }).transferToUserId?.trim();
@@ -62,7 +63,7 @@ export async function PATCH(
   }
 
   const updatedTitle = title !== null ? title : prompt.title;
-  const updatedPromptText = promptText !== null ? promptText : prompt.prompt_text;
+  const updatedPromptText = promptTextProvided ? (promptText !== null ? promptText : prompt.prompt_text) : prompt.prompt_text;
   const updatedUserInstruction = userInstruction !== null ? userInstruction : (prompt.user_instruction || "");
   const updatedIsShared = isShared !== undefined ? Boolean(isShared) : Boolean(prompt.is_shared);
 
@@ -80,21 +81,26 @@ export async function PATCH(
 
   const row = result[0];
 
-  // Provision prompt tables whenever prompt_text is provided/updated
-  if (updatedPromptText) {
+  // Provision prompt tables only when prompt_text was actually provided/updated in the request
+  if (promptTextProvided && updatedPromptText) {
     await provisionPromptTables(Number(id), updatedPromptText);
   }
 
   const rowManagerId = row.manager_user_id || row.user_id;
   const rowCanManage = rowManagerId === userId || isDatabaseOwner(userId);
 
-  return NextResponse.json({
+  const promptObj = {
     ...row,
     prompt_text: rowCanManage ? row.prompt_text : null,
     user_instruction: row.user_instruction || "",
     is_shared: Boolean(row.is_shared),
     canManage: rowCanManage,
-  });
+  };
+
+  return NextResponse.json({
+    prompt: promptObj,
+    success: true,
+  }, { status: 200 });
 }
 
 export async function DELETE(

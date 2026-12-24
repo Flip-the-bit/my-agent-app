@@ -286,14 +286,15 @@ export default function DashboardPage() {
           user_instruction: editUserInstruction.trim(),
         }),
       });
-      if (res.ok) {
-        const updated = await res.json();
-        setPrompts((prev) => prev.map((p) => (p.id === id ? updated : p)));
-        setEditingPromptId(null);
-      } else {
+      if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         alert(err.error || "Failed to update prompt");
+        return;
       }
+      const data = await res.json();
+      const updated = data.prompt || data;
+      setPrompts((prev) => prev.map((p) => (p.id === id ? updated : p)));
+      setEditingPromptId(null);
     } catch (err) {
       console.error("Failed to update prompt", err);
     }
@@ -333,13 +334,14 @@ export default function DashboardPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ is_shared: !currentShared }),
       });
-      if (res.ok) {
-        const updated = await res.json();
-        setPrompts((prev) => prev.map((p) => (p.id === id ? updated : p)));
-      } else {
+      if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         alert(err.error || "Failed to toggle share status");
+        return;
       }
+      const data = await res.json();
+      const updated = data.prompt || data;
+      setPrompts((prev) => prev.map((p) => (p.id === id ? updated : p)));
     } catch (err) {
       console.error("Failed to toggle share", err);
     }
@@ -354,17 +356,18 @@ export default function DashboardPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ transferToUserId: selectedTransferUserId.trim() }),
       });
-      if (res.ok) {
-        const updated = await res.json();
-        setPrompts((prev) => prev.map((p) => (p.id === transferTargetPrompt.id ? updated : p)));
-        setTransferTargetPrompt(null);
-        setSelectedTransferUserId("");
-        fetchPrompts();
-        alert("Prompt management transferred successfully!");
-      } else {
+      if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         alert(err.error || "Failed to transfer management");
+        return;
       }
+      const data = await res.json();
+      const updated = data.prompt || data;
+      setPrompts((prev) => prev.map((p) => (p.id === transferTargetPrompt.id ? updated : p)));
+      setTransferTargetPrompt(null);
+      setSelectedTransferUserId("");
+      await fetchPrompts();
+      alert("Prompt management transferred successfully!");
     } catch (err) {
       console.error("Failed to transfer management", err);
     } finally {
