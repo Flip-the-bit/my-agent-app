@@ -3,7 +3,7 @@
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { authClient } from "@/lib/auth/client";
-import { Loader2, Lock, Mail, User, AlertCircle, ArrowRight, ShieldCheck } from "lucide-react";
+import { Loader2, Lock, Mail, User, AlertCircle, ArrowRight } from "lucide-react";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -17,6 +17,8 @@ export default function LoginPage() {
   const [pendingVerificationEmail, setPendingVerificationEmail] = useState<string>("");
   const [otpCode, setOtpCode] = useState<string>("");
   const [otpLoading, setOtpLoading] = useState<boolean>(false);
+  const [isChangingEmail, setIsChangingEmail] = useState(false);
+  const [tempVerificationEmail, setTempVerificationEmail] = useState("");
 
   useEffect(() => {
     if (!isPending && session?.user && session?.user?.emailVerified === true && !pendingVerificationEmail) {
@@ -49,8 +51,10 @@ export default function LoginPage() {
               String(errCode || errMsg).toLowerCase().includes("verif")
             ) {
               setPendingVerificationEmail(email.trim());
+              setTempVerificationEmail(email.trim());
+              setIsChangingEmail(false);
               setOtpCode("");
-              setError("");
+              setError("A fresh 6-digit code has been sent to your email.");
               await authClient.emailOtp.sendVerificationOtp({ email: email.trim(), type: "email-verification" });
               setLoading(false);
               return;
@@ -60,17 +64,62 @@ export default function LoginPage() {
             return;
           }
         } else {
-          const finalName = name.trim() || email.split("@")[0] || "User";
-          const res = await authClient.signUp.email({ email, password, name: finalName });
+          const cleanEmail = email.trim();
+          try {
+            const checkRes = await fetch("/api/auth/check-email", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ email: cleanEmail }),
+            });
+            if (checkRes.ok) {
+              const data = await checkRes.json();
+              if (data.exists) {
+                if (data.emailVerified) {
+                  setError("This user is already signed up. Please sign in instead.");
+                  setLoading(false);
+                  return;
+                } else {
+                  await authClient.emailOtp.sendVerificationOtp({ email: cleanEmail, type: "email-verification" });
+                  setPendingVerificationEmail(cleanEmail);
+                  setTempVerificationEmail(cleanEmail);
+                  setIsChangingEmail(false);
+                  setOtpCode("");
+                  setError("Account already created — we sent a new 6-digit verification code to your email.");
+                  setLoading(false);
+                  return;
+                }
+              }
+            }
+          } catch (checkErr) {
+            console.error("Check email API error:", checkErr);
+          }
+
+          const finalName = name.trim() || cleanEmail.split("@")[0] || "User";
+          const res = await authClient.signUp.email({ email: cleanEmail, password, name: finalName });
           if (res.error) {
-            setError(res.error.message || "Failed to sign up");
+            const errCode = res.error.code;
+            const errStatus = res.error.status;
+            const errMsg = res.error.message || "";
+            if (
+              errCode === "USER_ALREADY_EXISTS" ||
+              errStatus === 422 ||
+              errStatus === 409 ||
+              errMsg.toLowerCase().includes("already")
+            ) {
+              setError("This user is already signed up. Please sign in instead.");
+              setLoading(false);
+              return;
+            }
+            setError(errMsg || "Could not create account. Please try again.");
             setLoading(false);
             return;
           }
 
-          setPendingVerificationEmail(email.trim());
+          setPendingVerificationEmail(cleanEmail);
+          setTempVerificationEmail(cleanEmail);
+          setIsChangingEmail(false);
           setOtpCode("");
-          setError("");
+          setError("A fresh 6-digit code has been sent to your email.");
           setLoading(false);
           return;
         }
@@ -83,18 +132,22 @@ export default function LoginPage() {
   };
   const handleVerifyOtp = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!pendingVerificationEmail) return;
+    const activeEmail = isChangingEmail ? tempVerificationEmail : pendingVerificationEmail;
+    if (!activeEmail) return;
     setOtpLoading(true);
     setError(null);
     try {
       const verifyRes = await authClient.emailOtp.verifyEmail({
-        email: pendingVerificationEmail.trim(),
+        email: activeEmail.trim(),
         otp: otpCode.trim(),
       });
       if (verifyRes?.error) {
         setError(verifyRes.error.message || "Invalid code");
         setOtpLoading(false);
         return;
+      }
+      if (isChangingEmail) {
+        setPendingVerificationEmail(activeEmail.trim());
       }
       router.push("/dashboard");
     } catch (err: unknown) {
@@ -103,20 +156,59 @@ export default function LoginPage() {
       setOtpLoading(false);
     }
   };
+  const handleOtpChange = (val: string) => {
+    const cleaned = val.replace(/\D/g, "").slice(0, 6);
+    setOtpCode(cleaned);
+    if (cleaned.length === 6) {
+      const activeEmail = isChangingEmail ? tempVerificationEmail : pendingVerificationEmail;
+      if (activeEmail && !otpLoading) {
+        (async () => {
+          setOtpLoading(true);
+          setError(null);
+          try {
+            const verifyRes = await authClient.emailOtp.verifyEmail({
+              email: activeEmail.trim(),
+              otp: cleaned,
+            });
+            if (verifyRes?.error) {
+              setError(verifyRes.error.message || "Invalid code");
+              setOtpLoading(false);
+              return;
+            }
+            if (isChangingEmail) {
+              setPendingVerificationEmail(activeEmail.trim());
+            }
+            router.push("/dashboard");
+          } catch (err: unknown) {
+            const message = err instanceof Error ? err.message : "Failed to verify code";
+            setError(message);
+            setOtpLoading(false);
+          }
+        })();
+      }
+    }
+  };
+
+
 
   const handleResendOtp = async () => {
-    if (!pendingVerificationEmail) return;
+    const activeEmail = isChangingEmail ? tempVerificationEmail : pendingVerificationEmail;
+    if (!activeEmail) return;
     setError(null);
     try {
       const errRes = await authClient.emailOtp.sendVerificationOtp({
-        email: pendingVerificationEmail.trim(),
+        email: activeEmail.trim(),
         type: "email-verification",
       });
       if (errRes?.error) {
         setError(errRes.error.message || "Failed to resend verification code");
         return;
       }
-      setError("Verification code resent successfully!");
+      if (isChangingEmail) {
+        setPendingVerificationEmail(activeEmail.trim());
+        setIsChangingEmail(false);
+      }
+      setError("A fresh 6-digit code has been sent to your email.");
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "Failed to resend verification code";
       setError(message);
@@ -136,23 +228,38 @@ export default function LoginPage() {
   return (
     <div className="flex min-h-screen items-center justify-center bg-slate-950 px-4 py-12">
       <div className="w-full max-w-md space-y-8 rounded-2xl bg-slate-900 p-8 shadow-2xl border border-slate-800">
+        {(tab === "signup" || pendingVerificationEmail) && (
+          <div className="flex items-center justify-between pb-2 border-b border-slate-800 text-xs">
+            <div className={`flex items-center gap-2 ${pendingVerificationEmail ? "text-slate-400" : "text-indigo-400 font-semibold"}`}>
+              <span className={`flex h-5 w-5 items-center justify-center rounded-full text-[10px] ${pendingVerificationEmail ? "bg-emerald-500/20 text-emerald-400 font-bold" : "bg-indigo-600 text-white"}`}>
+                {pendingVerificationEmail ? "✓" : "1"}
+              </span>
+              <span>Account Details</span>
+            </div>
+            <div className="h-px w-8 bg-slate-800" />
+            <div className={`flex items-center gap-2 ${pendingVerificationEmail ? "text-indigo-400 font-semibold" : "text-slate-500"}`}>
+              <span className={`flex h-5 w-5 items-center justify-center rounded-full text-[10px] ${pendingVerificationEmail ? "bg-indigo-600 text-white" : "bg-slate-800 text-slate-400"}`}>
+                2
+              </span>
+              <span>Verify Code</span>
+            </div>
+          </div>
+        )}
+
         {pendingVerificationEmail ? (
           <div className="space-y-6">
             <div className="text-center">
-              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-indigo-600/10 border border-indigo-500/20 text-indigo-400 mb-4">
-                <ShieldCheck className="h-6 w-6" />
-              </div>
               <h2 className="text-2xl font-bold tracking-tight text-white">
-                Verify your email
+                Check your inbox
               </h2>
               <p className="mt-2 text-sm text-slate-400">
-                Enter the 6-digit verification code sent to your email
+                Enter the 6-digit code sent to <strong className="text-white">{pendingVerificationEmail}</strong> (check your spam folder if needed).
               </p>
             </div>
 
             {error && (
               <div className={`flex items-center gap-3 rounded-xl p-4 border text-sm ${
-                error.includes("successfully") 
+                error.includes("fresh 6-digit code") || error.includes("successfully")
                   ? "bg-emerald-500/10 border-emerald-500/20 text-emerald-400" 
                   : "bg-rose-500/10 border-rose-500/20 text-rose-400"
               }`}>
@@ -163,16 +270,39 @@ export default function LoginPage() {
 
             <form className="space-y-5" onSubmit={handleVerifyOtp}>
               <div>
-                <label className="block text-xs font-medium uppercase tracking-wider text-slate-400 mb-2">
-                  Email Address
-                </label>
-                <input
-                  type="email"
-                  required
-                  value={pendingVerificationEmail}
-                  onChange={(e) => setPendingVerificationEmail(e.target.value)}
-                  className="w-full rounded-xl bg-slate-950 border border-slate-800 py-3 px-4 text-white placeholder-slate-600 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 text-sm"
-                />
+                <div className="flex items-center justify-between mb-2">
+                  <label className="block text-xs font-medium uppercase tracking-wider text-slate-400">
+                    Email Address
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!isChangingEmail) {
+                        setTempVerificationEmail(pendingVerificationEmail);
+                      }
+                      setIsChangingEmail(!isChangingEmail);
+                    }}
+                    className="text-xs text-indigo-400 hover:text-indigo-300 font-medium transition-colors"
+                  >
+                    {isChangingEmail ? "Cancel" : "Change email"}
+                  </button>
+                </div>
+                {isChangingEmail ? (
+                  <input
+                    type="email"
+                    required
+                    value={tempVerificationEmail}
+                    onChange={(e) => setTempVerificationEmail(e.target.value)}
+                    className="w-full rounded-xl bg-slate-950 border border-slate-800 py-3 px-4 text-white placeholder-slate-600 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 text-sm"
+                  />
+                ) : (
+                  <input
+                    type="email"
+                    readOnly
+                    value={pendingVerificationEmail}
+                    className="w-full rounded-xl bg-slate-950/60 border border-slate-800/80 py-3 px-4 text-slate-300 cursor-not-allowed text-sm"
+                  />
+                )}
               </div>
 
               <div>
@@ -185,9 +315,10 @@ export default function LoginPage() {
                   inputMode="numeric"
                   placeholder="000000"
                   required
+                  autoFocus
                   value={otpCode}
-                  onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                  className="w-full rounded-xl bg-slate-950 border border-slate-800 py-3 text-center text-2xl tracking-widest text-white placeholder-slate-600 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 font-mono"
+                  onChange={(e) => handleOtpChange(e.target.value)}
+                  className="w-full rounded-xl bg-slate-950 border border-slate-800 py-3 text-center font-mono text-2xl tracking-[0.4em] text-white placeholder-slate-600 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
                 />
               </div>
 
@@ -200,7 +331,7 @@ export default function LoginPage() {
                   <Loader2 className="h-5 w-5 animate-spin" />
                 ) : (
                   <>
-                    <span>Verify Code</span>
+                    <span>Verify & Open Dashboard</span>
                     <ArrowRight className="h-4 w-4" />
                   </>
                 )}
@@ -217,10 +348,10 @@ export default function LoginPage() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setPendingVerificationEmail("")}
+                  onClick={() => { setPendingVerificationEmail(""); setIsChangingEmail(false); }}
                   className="text-slate-400 hover:text-slate-300 transition-colors"
                 >
-                  Back to Sign In
+                  ← Change email / Back
                 </button>
               </div>
             </form>
@@ -261,9 +392,23 @@ export default function LoginPage() {
 
 
         {error && (
-          <div className="flex items-center gap-3 rounded-xl bg-rose-500/10 p-4 border border-rose-500/20 text-rose-400 text-sm">
-            <AlertCircle className="h-5 w-5 shrink-0" />
-            <span>{error}</span>
+          <div className="flex items-center justify-between gap-3 rounded-xl bg-rose-500/10 p-4 border border-rose-500/20 text-rose-400 text-sm">
+            <div className="flex items-center gap-3">
+              <AlertCircle className="h-5 w-5 shrink-0" />
+              <span>{error}</span>
+            </div>
+            {error.includes("already signed up") && (
+              <button
+                type="button"
+                onClick={() => {
+                  setTab("signin");
+                  setError(null);
+                }}
+                className="shrink-0 font-medium underline text-rose-300 hover:text-white transition-colors"
+              >
+                Switch to Sign In →
+              </button>
+            )}
           </div>
         )}
 
@@ -331,19 +476,17 @@ export default function LoginPage() {
               <Loader2 className="h-5 w-5 animate-spin" />
             ) : (
               <>
-                <span>{tab === "signin" ? "Sign In" : "Create Account"}</span>
-                <ArrowRight className="h-4 w-4" />
+                <span>{tab === "signin" ? "Sign In" : "Send Verification Code →"}</span>
+                {tab === "signin" && <ArrowRight className="h-4 w-4" />}
               </>
             )}
           </button>
 
-          <button
-            type="button"
-            onClick={() => setPendingVerificationEmail(email.trim() || " ")}
-            className="mt-4 w-full text-center text-xs text-zinc-400 hover:text-white underline transition-colors"
-          >
-            Have a verification code? Enter it here
-          </button>
+            {tab === "signup" && (
+              <p className="text-xs text-zinc-400 text-center mt-2">
+                We will email a 6-digit code to verify your address before activating your account.
+              </p>
+            )}
         </form>
           </div>
         )}
