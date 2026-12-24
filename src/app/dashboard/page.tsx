@@ -103,6 +103,34 @@ export default function DashboardPage() {
   const [tableSorts, setTableSorts] = useState<Record<string, { colIndex: number; direction: "asc" | "desc" } | null>>({});
   const [editingTableRowKey, setEditingTableRowKey] = useState<string | null>(null);
   const [editRowData, setEditRowData] = useState<Record<string, string>>({});
+  const [addingRowTable, setAddingRowTable] = useState<string | null>(null);
+  const [newRowValues, setNewRowValues] = useState<Record<string, string>>({});
+  const [isSavingNewRow, setIsSavingNewRow] = useState<boolean>(false);
+  const [isTableMaintenanceOn, setIsTableMaintenanceOn] = useState<boolean>(false);
+
+  const handleSaveNewRow = async (tableName: string, promptId?: number) => {
+    if (isSavingNewRow) return;
+    setIsSavingNewRow(true);
+    try {
+      const res = await fetch('/api/tables', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ table: tableName, values: newRowValues }),
+      });
+      if (res.ok) {
+        setAddingRowTable(null);
+        setNewRowValues({});
+        fetchSavedTables(promptId);
+      } else {
+        const err = await res.json().catch(() => ({}));
+        alert(err.error || 'Failed to insert row');
+      }
+    } catch (err) {
+      console.error('Failed to insert row', err);
+    } finally {
+      setIsSavingNewRow(false);
+    }
+  };
 
   const handleSaveRow = async (tableName: string, rowId: unknown, promptId?: number) => {
     try {
@@ -1427,7 +1455,24 @@ export default function DashboardPage() {
                 </div>
               </div>
               <div className="flex items-center gap-3">
-                {selectedPromptTablesTarget && savedTables.length > 0 && savedTables.some((t) => t.canManage) && (
+                {(() => {
+                  const canManageAnyTable = savedTables.some((t) => t.canManage);
+                  if (!canManageAnyTable) return null;
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => setIsTableMaintenanceOn((prev) => !prev)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all border ${
+                        isTableMaintenanceOn
+                          ? 'bg-amber-500/20 border-amber-500/40 text-amber-300 hover:bg-amber-500/30'
+                          : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700 hover:text-white'
+                      }`}
+                    >
+                      Maintenance: {isTableMaintenanceOn ? "ON" : "OFF"}
+                    </button>
+                  );
+                })()}
+                {isTableMaintenanceOn && selectedPromptTablesTarget && savedTables.length > 0 && savedTables.some((t) => t.canManage) && (
                   <button
                     type="button"
                     onClick={async () => {
@@ -1531,6 +1576,18 @@ export default function DashboardPage() {
                           <h3 className="text-base font-bold text-white font-mono">{t.logical_name}</h3>
                         </div>
                         <div className="flex items-center gap-2">
+                          {isTableMaintenanceOn && t.canManage && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAddingRowTable(tableKey);
+                                setNewRowValues({});
+                              }}
+                              className="flex items-center gap-1 rounded-lg bg-indigo-600/20 border border-indigo-500/40 px-3 py-1.5 text-xs font-semibold text-indigo-300 hover:bg-indigo-600 hover:text-white transition-all"
+                            >
+                              + Add Row
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => exportTableCSV(t.logical_name, safeCols, filteredAndSortedRows)}
@@ -1679,13 +1736,57 @@ export default function DashboardPage() {
                                   </th>
                                 );
                               })}
-                              {t.canManage && <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap">Actions</th>}
+                              {t.canManage && isTableMaintenanceOn && (
+                                <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap">Actions</th>
+                              )}
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-800 bg-slate-950/60">
-                            {filteredAndSortedRows.length === 0 ? (
+                            {addingRowTable === tableKey && (
+                              <tr className="bg-indigo-950/30 border-b border-indigo-900/50">
+                                {safeCols.map((col, cIdx) => {
+                                  const headerLabel = (t.headers && t.headers[cIdx]) || col;
+                                  return (
+                                    <td key={cIdx} className="px-3 py-2">
+                                      <input
+                                        type="text"
+                                        placeholder={headerLabel}
+                                        value={newRowValues[col] || ""}
+                                        onChange={(e) => setNewRowValues({ ...newRowValues, [col]: e.target.value })}
+                                        className="w-full rounded bg-slate-900 border border-indigo-500/50 px-2 py-1 text-xs text-white placeholder-slate-500 focus:border-indigo-400 focus:outline-none"
+                                      />
+                                    </td>
+                                  );
+                                })}
+                                {t.canManage && isTableMaintenanceOn && (
+                                  <td className="px-3 py-2 text-right whitespace-nowrap">
+                                    <div className="flex items-center justify-end gap-1.5">
+                                      <button
+                                        type="button"
+                                        disabled={isSavingNewRow}
+                                        onClick={() => handleSaveNewRow(t.physical_table, selectedPromptTablesTarget?.promptId)}
+                                        className="rounded bg-indigo-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-indigo-500 transition-all disabled:opacity-50"
+                                      >
+                                        Save
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setAddingRowTable(null);
+                                          setNewRowValues({});
+                                        }}
+                                        className="rounded bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-slate-300 hover:bg-slate-700 transition-all"
+                                      >
+                                        Cancel
+                                      </button>
+                                    </div>
+                                  </td>
+                                )}
+                              </tr>
+                            )}
+                            {filteredAndSortedRows.length === 0 && addingRowTable !== tableKey ? (
                               <tr>
-                                <td colSpan={(safeCols.length || 1) + (t.canManage ? 1 : 0)} className="px-3 py-4 text-center text-slate-500 text-xs">
+                                <td colSpan={(safeCols.length || 1) + (t.canManage && isTableMaintenanceOn ? 1 : 0)} className="px-3 py-4 text-center text-slate-500 text-xs">
                                   {safeRows.length === 0 ? "No rows saved yet — run this prompt to populate data." : "No matching rows found."}
                                 </td>
                               </tr>
@@ -1709,7 +1810,7 @@ export default function DashboardPage() {
                                         )}
                                       </td>
                                     ))}
-                                    {t.canManage && (
+                                    {t.canManage && isTableMaintenanceOn && (
                                       <td className="px-3 py-2 text-right whitespace-nowrap">
                                         {isEditing ? (
                                           <div className="flex items-center justify-end gap-1.5">

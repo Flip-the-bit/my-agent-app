@@ -26,6 +26,73 @@ async function canManageTable(tableName: string, userId: string): Promise<boolea
   }
 }
 
+export async function POST(request: Request) {
+  const { data: session } = await auth.getSession();
+  const user = session?.user;
+  if (!user?.id) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+
+  await ensureTables();
+  const userId = user.id;
+
+  const body = await request.json().catch(() => ({}));
+  const { table, values } = body;
+
+  if (!table || typeof table !== 'string' || !values || typeof values !== 'object') {
+    return NextResponse.json({ error: 'Invalid request payload (table and values required)' }, { status: 400 });
+  }
+
+  const tableRegex = /^(prompt_[0-9]+_|custom_)[a-z0-9_]+$/;
+  if (!tableRegex.test(table)) {
+    return NextResponse.json({ error: 'Invalid table name format' }, { status: 400 });
+  }
+
+  const allowed = await canManageTable(table, userId);
+  if (!allowed) {
+    return NextResponse.json({ error: 'Forbidden: Only the prompt manager or database owner can insert rows into this table' }, { status: 403 });
+  }
+
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const colRes = await (sql as any).query(
+      `SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1 AND column_name NOT IN ('id', 'user_id', 'created_at', 'updated_at') ORDER BY ordinal_position`,
+      [table]
+    );
+    const colRows = Array.isArray(colRes) ? colRes : (colRes?.rows ?? []);
+    const dbColumns = colRows.map((c: Record<string, unknown>) => String(c.column_name));
+
+    const validCols = Object.keys(values).filter((col) => dbColumns.includes(col));
+    if (validCols.length === 0) {
+      return NextResponse.json({ error: 'No valid columns provided for insertion' }, { status: 400 });
+    }
+
+    const quotedCols = validCols.map((col) => `"${col}"`).join(', ');
+    const params: unknown[] = [userId];
+    const placeholders: string[] = [];
+
+    validCols.forEach((col, idx) => {
+      placeholders.push(`$${idx + 2}`);
+      const val = values[col];
+      params.push(val !== null && val !== undefined ? String(val) : '');
+    });
+
+    const insertSql = `INSERT INTO public."${table}" (user_id, ${quotedCols}) VALUES ($1, ${placeholders.join(', ')}) RETURNING id`;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const insertRes = await (sql as any).query(insertSql, params);
+    const insertedRows = Array.isArray(insertRes) ? insertRes : (insertRes?.rows ?? []);
+
+    return NextResponse.json({ success: true, insertedRow: insertedRows[0] || null });
+  } catch (err: unknown) {
+    console.error('[API/TABLES POST] Error inserting row:', err);
+    const pgErr = err as { code?: string };
+    if (pgErr?.code === '23505') {
+      return NextResponse.json({ error: 'A row with this unique key already exists.' }, { status: 409 });
+    }
+    return NextResponse.json({ error: 'Failed to insert row' }, { status: 500 });
+  }
+}
+
 export async function GET(request: Request) {
   const { data: session } = await auth.getSession();
   const user = session?.user;
