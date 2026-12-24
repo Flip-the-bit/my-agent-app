@@ -160,7 +160,7 @@ export async function provisionPromptTables(promptId: number, promptText: string
 
       const uniqueColsSql = safeUniqueCols.map((c) => `"${c}"`).join(", ");
       const uidxName = `${physicalTable}_uidx`.substring(0, 63);
-      const createIndexSql = `CREATE UNIQUE INDEX IF NOT EXISTS "${uidxName}" ON public."${physicalTable}" (user_id, ${uniqueColsSql});`;
+      const createIndexSql = `CREATE UNIQUE INDEX IF NOT EXISTS "${uidxName}" ON public."${physicalTable}" (${uniqueColsSql});`;
       console.log('[PROMPTS] Executing DDL:', createIndexSql);
       await sql.query(createIndexSql);
 

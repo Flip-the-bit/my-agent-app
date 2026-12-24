@@ -314,7 +314,7 @@ export async function POST(request: Request) {
         const safeUniqueCols = uniqueCols.filter((uc) => existingCols.has(uc));
         const conflictClause =
           safeUniqueCols.length > 0
-            ? `ON CONFLICT (user_id, ${safeUniqueCols.map((c) => `"${c}"`).join(', ')}) DO NOTHING`
+            ? `ON CONFLICT (${safeUniqueCols.map((c) => `"${c}"`).join(', ')}) DO NOTHING`
             : `ON CONFLICT DO NOTHING`;
 
         const queryText = `INSERT INTO "${physicalTable}" (user_id, ${colListSql}) VALUES ($1, ${placeholdersSql}) ${conflictClause} RETURNING id`;
@@ -569,7 +569,7 @@ export async function POST(request: Request) {
                   if (ins.useConflict && ins.quotedUniqueCols) {
                     try {
                       await client.query(
-                        `DROP INDEX IF EXISTS public."${ins.physicalTable}_sync_uidx"; DROP INDEX IF EXISTS public."${ins.physicalTable}_uidx"; CREATE UNIQUE INDEX IF NOT EXISTS "${ins.physicalTable}_sync_uidx" ON public."${ins.physicalTable}" (user_id, ${ins.quotedUniqueCols})`
+                        `DROP INDEX IF EXISTS public."${ins.physicalTable}_sync_uidx"; DROP INDEX IF EXISTS public."${ins.physicalTable}_uidx"; CREATE UNIQUE INDEX IF NOT EXISTS "${ins.physicalTable}_sync_uidx" ON public."${ins.physicalTable}" (${ins.quotedUniqueCols})`
                       );
                     } catch (idxErr) {
                       console.warn(`[API/CHAT/DB] Could not create unique index for ${ins.physicalTable}:`, idxErr);
@@ -591,7 +591,7 @@ export async function POST(request: Request) {
                   }
 
                   const conflictClause = ins.useConflict && ins.quotedUniqueCols
-                    ? `ON CONFLICT (user_id, ${ins.quotedUniqueCols}) DO NOTHING`
+                    ? `ON CONFLICT (${ins.quotedUniqueCols}) DO NOTHING`
                     : `ON CONFLICT DO NOTHING`;
 
                   const insertSql = `INSERT INTO public."${ins.physicalTable}" (user_id, ${ins.quotedCols}) VALUES ${rowValuesList.join(', ')} ${conflictClause} RETURNING id`;

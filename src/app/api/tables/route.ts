@@ -2,9 +2,16 @@ import { NextResponse } from 'next/server';
 import { sql, ensureTables } from '@/lib/db';
 import { auth } from '@/lib/auth/server';
 
-async function canManageTable(tableName: string, userId: string): Promise<boolean> {
+function isDatabaseOwner(userId: string): boolean {
   const ADMIN_USER_IDS = (process.env.ADMIN_USER_IDS || '').split(',').map((s) => s.trim()).filter(Boolean);
   if (ADMIN_USER_IDS.includes(userId)) {
+    return true;
+  }
+  return false;
+}
+
+async function canManageTable(tableName: string, userId: string): Promise<boolean> {
+  if (isDatabaseOwner(userId)) {
     return true;
   }
   try {
@@ -107,7 +114,7 @@ export async function GET(request: Request) {
   const promptIdParam = urlObj.searchParams.get('promptId');
   const targetPromptId = promptIdParam ? Number(promptIdParam) : null;
 
-  // Query prompt_tables joined with saved_prompts
+  // Query prompt_tables joined with saved_prompts for accessible prompts (shared OR manager OR admin owner)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const ptRes = await (sql as any).query(`
     SELECT 
@@ -117,12 +124,16 @@ export async function GET(request: Request) {
       pt.physical_table,
       pt.headers,
       pt.unique_keys,
-      sp.title AS prompt_title
+      sp.title AS prompt_title,
+      sp.is_shared,
+      sp.manager_user_id,
+      sp.user_id AS prompt_owner_id
     FROM prompt_tables pt
     JOIN saved_prompts sp ON pt.prompt_id = sp.id
-    ${targetPromptId ? 'WHERE pt.prompt_id = $1' : ''}
+    WHERE (sp.is_shared = TRUE OR sp.manager_user_id = $1 OR sp.user_id = $1 ${isDatabaseOwner(userId) ? 'OR 1=1' : ''})
+    ${targetPromptId ? 'AND pt.prompt_id = $2' : ''}
     ORDER BY pt.created_at DESC
-  `, targetPromptId ? [targetPromptId] : []);
+  `, targetPromptId ? [userId, targetPromptId] : [userId]);
   const ptRecords = Array.isArray(ptRes) ? ptRes : (ptRes?.rows ?? []);
 
   // Also query any legacy custom_% tables or tables matching prompt_% if no targetPromptId
@@ -179,10 +190,13 @@ export async function GET(request: Request) {
 
       let rows: Record<string, unknown>[] = [];
       try {
+        const isCustomTable = meta.physical_table.startsWith('custom_');
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const queryResult = await (sql as any).query(
-          `SELECT * FROM public."${meta.physical_table}" WHERE user_id = $1 ORDER BY id ASC`,
-          [userId]
+          isCustomTable
+            ? `SELECT * FROM public."${meta.physical_table}" WHERE user_id = $1 ORDER BY id ASC`
+            : `SELECT * FROM public."${meta.physical_table}" ORDER BY id ASC`,
+          isCustomTable ? [userId] : []
         );
         rows = Array.isArray(queryResult) ? queryResult : (queryResult?.rows ?? []);
       } catch {
