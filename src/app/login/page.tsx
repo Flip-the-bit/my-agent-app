@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { authClient } from "@/lib/auth/client";
 import { Loader2, Lock, Mail, User, AlertCircle, ArrowRight } from "lucide-react";
 
@@ -451,7 +452,12 @@ export default function LoginPage() {
 
 
           <div>
-            <label className="block text-xs font-medium uppercase tracking-wider text-slate-400 mb-2">Password</label>
+            <div className="flex items-center justify-between mb-2">
+              <label className="block text-xs font-medium uppercase tracking-wider text-slate-400">Password</label>
+              {tab === "signin" && (
+                <Link href="/forgot-password" className="text-xs text-zinc-400 hover:text-white underline">Forgot password?</Link>
+              )}
+            </div>
             <div className="relative">
               <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3 text-slate-500">
                 <Lock className="h-5 w-5" />
