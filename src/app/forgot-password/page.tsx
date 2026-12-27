@@ -1,11 +1,13 @@
 "use client";
 
 import { useState } from "react";
+import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { authClient } from "@/lib/auth/client";
 import { Loader2, Lock, Mail, AlertCircle, ArrowRight, CheckCircle2 } from "lucide-react";
 
 export default function ForgotPasswordPage() {
+  const router = useRouter();
   const [step, setStep] = useState<"request" | "reset">("request");
   const [email, setEmail] = useState("");
   const [otp, setOtp] = useState("");
@@ -37,8 +39,8 @@ export default function ForgotPasswordPage() {
       setSuccessMsg("Verification code sent to your email!");
       setStep("reset");
       setLoading(false);
-    } catch (err: any) {
-      setError(err?.message || "An unexpected error occurred.");
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "An unexpected error occurred.");
       setLoading(false);
     }
   };
@@ -73,9 +75,9 @@ export default function ForgotPasswordPage() {
         return;
       }
 
-      window.location.assign("/login?reset=1");
-    } catch (err: any) {
-      setError(err?.message || "An unexpected error occurred.");
+      router.push("/login?reset=1");
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "An unexpected error occurred.");
       setLoading(false);
     }
   };

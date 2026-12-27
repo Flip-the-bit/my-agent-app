@@ -43,7 +43,7 @@ export default function DashboardPage() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [dailyUsage, setDailyUsage] = useState<{ used: number; limit: number; remaining: number } | null>(null);
 
-  const [messages, setMessages] = useState<Array<{ id: string; role: string; content: string; toolInvocations?: Array<{ toolCallId: string; toolName: string; state: string; result?: Record<string, unknown> }> }>>([]);
+  const [messages, setMessages] = useState<Array<{ id: string; role: string; content: string; parts?: Array<{ type: string; text?: string; toolName?: string; output?: unknown; input?: unknown; toolInvocation?: { toolName?: string; result?: unknown; args?: unknown; output?: unknown; input?: unknown }; [key: string]: unknown }>; toolInvocations?: Array<{ toolCallId: string; toolName: string; state: string; result?: Record<string, unknown> }> }>>([]);
   const [input, setInput] = useState("");
   const [selectedPrompt, setSelectedPrompt] = useState<{ id: number; title: string; userInstruction?: string } | null>(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -428,48 +428,6 @@ export default function DashboardPage() {
 
   const markdownComponents = {
     code({ inline, className, children, ...props }: { inline?: boolean; className?: string; children?: React.ReactNode; [key: string]: unknown }) {
-      const match = /language-map/.exec(className || "");
-      if (!inline && match) {
-        const codeContent = String(children).replace(/\n$/, "");
-        try {
-          const parsed = JSON.parse(codeContent);
-          if (parsed && typeof parsed.lat === "number" && typeof parsed.lng === "number") {
-            const { lat, lng, label } = parsed;
-            const bbox = `${lng - 0.02},${lat - 0.015},${lng + 0.02},${lat + 0.015}`;
-            const mapUrl = `https://www.openstreetmap.org/export/embed.html?bbox=${bbox}&layer=mapnik&marker=${lat},${lng}`;
-            const fullMapUrl = `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lng}#map=14/${lat}/${lng}`;
-            return (
-              <div className="my-3 overflow-hidden rounded-xl border border-slate-700/80 bg-slate-950 shadow-md">
-                <div className="flex items-center justify-between bg-slate-900 px-3.5 py-2 border-b border-slate-800 text-xs font-medium text-slate-200">
-                  <div className="flex items-center gap-2 truncate">
-                    <Globe className="h-3.5 w-3.5 text-indigo-400 shrink-0" />
-                    <span className="truncate">{label || "Interactive Map"}</span>
-                  </div>
-                  <a
-                    href={fullMapUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-indigo-400 hover:text-indigo-300 underline shrink-0 ml-2"
-                  >
-                    Open Map ↗
-                  </a>
-                </div>
-                <div className="h-64 w-full relative">
-                  <iframe
-                    title={label || "Location Map"}
-                    src={mapUrl}
-                    className="w-full h-full border-0"
-                    loading="lazy"
-                  />
-                </div>
-              </div>
-            );
-          }
-        } catch {
-          // Incomplete JSON during streaming
-        }
-      }
-
       if (!inline) {
         return (
           <pre className="my-2 rounded-xl bg-slate-950 p-3.5 font-mono text-xs text-slate-200 overflow-x-auto border border-slate-800">
@@ -686,20 +644,79 @@ export default function DashboardPage() {
 
       const reader = res.body?.getReader();
       const decoder = new TextDecoder();
-      const assistantMsg: { id: string; role: string; content: string; toolInvocations?: Array<{ toolCallId: string; toolName: string; state: string; result?: Record<string, unknown> }> } = {
+      const assistantMsg: {
+        id: string;
+        role: string;
+        content: string;
+        mapData?: unknown;
+        parts?: Array<{ type: string; text?: string; toolName?: string; output?: unknown; input?: unknown; [key: string]: unknown }>;
+        toolInvocations?: Array<{ toolCallId: string; toolName: string; state: string; result?: Record<string, unknown> }>;
+      } = {
         id: crypto.randomUUID(),
         role: "assistant",
         content: "",
+        parts: [],
         toolInvocations: [],
       };
       setMessages((prev) => [...prev, assistantMsg]);
 
+      let buffer = "";
       if (reader) {
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
-          const chunk = decoder.decode(value, { stream: true });
-          assistantMsg.content += chunk;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop() || "";
+
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed || trimmed.startsWith(":")) continue;
+            if (trimmed === "data: [DONE]") continue;
+
+            if (trimmed.startsWith("data: ")) {
+              const jsonStr = trimmed.slice(6);
+              try {
+                const event = JSON.parse(jsonStr);
+                  if (event.type === "text-delta" && typeof event.delta === "string") {
+                    assistantMsg.content += event.delta;
+                    // Update or push text part
+                    const textPart = assistantMsg.parts?.find((p) => p.type === "text");
+                    if (textPart) {
+                      textPart.text = (textPart.text || "") + event.delta;
+                    } else {
+                      assistantMsg.parts = [...(assistantMsg.parts || []), { type: "text", text: event.delta }];
+                    }
+                  } else if (
+                    event.type === "tool-output-available" ||
+                    event.type === "tool-input-available" ||
+                    event.type === "tool-call" ||
+                    event.type === "tool-result" ||
+                    event.toolName === "render_map" ||
+                    (event.type && event.type.includes("render_map"))
+                  ) {
+                    const payload = event.output ?? event.input ?? event.result ?? event.args;
+                    if (payload && typeof payload === "object" && payload !== null) {
+                      assistantMsg.mapData = payload;
+                    }
+                    assistantMsg.parts = [...(assistantMsg.parts || []), event];
+                  } else if (event.type) {
+                    assistantMsg.parts = [...(assistantMsg.parts || []), event];
+                  }
+                } catch {
+                  // If not valid JSON, treat as raw text delta if needed
+                  if (!jsonStr.includes("[DONE]")) {
+                    assistantMsg.content += jsonStr;
+                    const textPart = assistantMsg.parts?.find((p) => p.type === "text");
+                    if (textPart) {
+                      textPart.text = (textPart.text || "") + jsonStr;
+                    } else {
+                      assistantMsg.parts = [...(assistantMsg.parts || []), { type: "text", text: jsonStr }];
+                    }
+                  }
+                }
+            }
+          }
           setMessages((prev) => [...prev.slice(0, -1), { ...assistantMsg }]);
         }
       }
@@ -1003,11 +1020,78 @@ export default function DashboardPage() {
                       })()}
                     </div>
                   ) : (
-                    <div className="prose prose-invert max-w-none text-sm">
-                      {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
-                      <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents as any}>
-                        {m.content}
-                      </ReactMarkdown>
+                    <div className="space-y-3">
+                      {m.parts && Array.isArray(m.parts) && m.parts.length > 0 ? (
+                        (() => {
+                          let mapRendered = false;
+                          return m.parts.map((part, pIdx) => {
+                            if (part.type === "text") {
+                              return (
+                                <div key={pIdx} className="prose prose-invert max-w-none text-sm">
+                                  {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
+                                  <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents as any}>
+                                    {part.text || ""}
+                                  </ReactMarkdown>
+                                </div>
+                              );
+                            }
+
+                            const isMapTool =
+                              part.type === "tool-render_map" ||
+                              (part as Record<string, unknown>).toolName === "render_map" ||
+                              ((part as Record<string, unknown>).toolInvocation as Record<string, unknown>)?.toolName === "render_map" ||
+                              (() => {
+                                const pRecord = part as Record<string, unknown>;
+                                const toolInv = pRecord.toolInvocation as Record<string, unknown> | undefined;
+                                const payload = pRecord.output ?? pRecord.input ?? pRecord.result ?? pRecord.args ?? toolInv?.result ?? toolInv?.args;
+                                const payloadRecord = payload as Record<string, unknown> | null;
+                                return payloadRecord && typeof payloadRecord === "object" && Array.isArray(payloadRecord.markers) && (Array.isArray(payloadRecord.areas) || Array.isArray(payloadRecord.connectors));
+                              })() ||
+                              (part.type && part.type.startsWith("tool-")) ||
+                              part.type === "dynamic-tool" ||
+                              part.type === "tool-invocation" ||
+                              part.type === "tool-call" ||
+                              (part.type && part.type.includes("render_map"));
+
+                            if (isMapTool) {
+                              if (mapRendered) return null;
+                              // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                              const data = (part as any).output ?? (part as any).input ?? (part as any).args ?? (part as any).result ?? (part as any).toolInvocation?.result ?? (part as any).toolInvocation?.args;
+                              if (data && typeof data === "object" && data !== null) {
+                                mapRendered = true;
+                                const md = data as Record<string, unknown>;
+                                return (
+                                  <div key={pIdx} className="my-2">
+                                    <InteractiveMap
+                                      title={String(md.title ?? "Map")}
+                                      center={md.center as [number, number] | undefined}
+                                      zoom={typeof md.zoom === "number" ? md.zoom : undefined}
+                                      markers={(md.markers as MapMarker[]) ?? []}
+                                      areas={(md.areas as MapArea[]) ?? []}
+                                      connectors={(md.connectors as MapConnector[]) ?? []}
+                                    />
+                                  </div>
+                                );
+                              }
+                              return (
+                                <div key={pIdx} className="my-2 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-indigo-300 flex items-center gap-2">
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-400" />
+                                  <span>Generating interactive map...</span>
+                                </div>
+                              );
+                            }
+
+                            return null;
+                          });
+                        })()
+                      ) : (
+                        <div className="prose prose-invert max-w-none text-sm">
+                          {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
+                          <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents as any}>
+                            {m.content}
+                          </ReactMarkdown>
+                        </div>
+                      )}
                     </div>
                   )}
                   {m.toolInvocations && m.toolInvocations.map((toolInvocation: { toolCallId: string; toolName: string; state: string; result?: Record<string, unknown> }) => {

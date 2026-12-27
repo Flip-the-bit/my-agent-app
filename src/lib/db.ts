@@ -19,6 +19,7 @@ export async function ensureTables() {
       role TEXT NOT NULL,
       content TEXT NOT NULL,
       sources JSONB DEFAULT '[]',
+      parts JSONB DEFAULT '[]',
       created_at TIMESTAMPTZ DEFAULT NOW()
     );
   `;
@@ -64,6 +65,7 @@ export async function ensureTables() {
     await sql`ALTER TABLE saved_prompts ADD COLUMN IF NOT EXISTS manager_user_id TEXT;`;
     await sql`ALTER TABLE saved_prompts ADD COLUMN IF NOT EXISTS is_shared BOOLEAN DEFAULT FALSE;`;
     await sql`ALTER TABLE saved_prompts ADD COLUMN IF NOT EXISTS user_instruction TEXT DEFAULT '';`;
+    await sql`ALTER TABLE messages ADD COLUMN IF NOT EXISTS parts JSONB DEFAULT '[]';`;
     await sql`UPDATE saved_prompts SET manager_user_id = user_id WHERE manager_user_id IS NULL;`;
     await sql`UPDATE saved_prompts SET user_instruction = COALESCE(NULLIF(user_instruction, ''), '') WHERE user_instruction IS NULL;`;
   } catch (err) {

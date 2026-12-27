@@ -23,7 +23,7 @@ export async function GET(
   }
 
   const messages = await sql`
-    SELECT id, role, content, sources, created_at 
+    SELECT id, role, content, sources, parts, created_at 
     FROM messages 
     WHERE thread_id = ${threadId} 
     ORDER BY created_at ASC

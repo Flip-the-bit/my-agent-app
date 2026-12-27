@@ -5,6 +5,10 @@ import * as maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { Globe, RotateCcw } from "lucide-react";
 
+if (typeof window !== "undefined") {
+  maplibregl.setWorkerUrl("/maplibre-gl-csp-worker.js");
+}
+
 export interface MapMarker {
   id: string;
   lng: number;
@@ -92,7 +96,26 @@ export default function InteractiveMap({
 
     const map = new maplibregl.Map({
       container: mapContainerRef.current,
-      style: "https://openfreemap.org/styles/liberty",
+      style: {
+        version: 8,
+        sources: {
+          "osm-tiles": {
+            type: "raster",
+            tiles: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
+            tileSize: 256,
+            attribution: "&copy; OpenStreetMap Contributors",
+          },
+        },
+        layers: [
+          {
+            id: "osm-tiles-layer",
+            type: "raster",
+            source: "osm-tiles",
+            minzoom: 0,
+            maxzoom: 19,
+          },
+        ],
+      },
       center: center ?? [0, 20],
       zoom: zoom ?? 2,
     });
@@ -101,6 +124,7 @@ export default function InteractiveMap({
     mapRef.current = map;
 
     map.on("load", () => {
+      map.resize();
       // 1. Areas
       if (areas.length > 0) {
         const areaFeatures = areas.map((area) => {
@@ -341,7 +365,7 @@ export default function InteractiveMap({
           <span>Reset View</span>
         </button>
       </div>
-      <div className="h-80 w-full relative">
+      <div style={{ width: "100%", height: "420px" }} className="relative">
         <div ref={mapContainerRef} className="absolute inset-0 w-full h-full" />
       </div>
     </div>

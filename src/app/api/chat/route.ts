@@ -105,8 +105,9 @@ export async function POST(request: Request) {
   const latestMessage = messages[messages.length - 1];
   if (latestMessage?.role === 'user') {
     const userMsgId = crypto.randomUUID();
+    const userParts = [{ type: 'text', text: latestMessage.content }];
     await sql`
-      INSERT INTO messages (id, thread_id, role, content, sources) VALUES (${userMsgId}, ${threadId}, 'user', ${latestMessage.content}, ${JSON.stringify([])})
+      INSERT INTO messages (id, thread_id, role, content, sources, parts) VALUES (${userMsgId}, ${threadId}, 'user', ${latestMessage.content}, ${JSON.stringify([])}, ${JSON.stringify(userParts)})
     `;
 
     const threadRecord = await sql`
@@ -345,14 +346,16 @@ export async function POST(request: Request) {
   });
 
 
-  const toolsConfig = useCustomTools
-    ? { fetchUrl: fetchUrlTool, saveTableToNeon: saveTableToNeonTool, render_map: mapTool }
-    : undefined;
+  const toolsConfig = {
+    fetchUrl: fetchUrlTool,
+    saveTableToNeon: saveTableToNeonTool,
+    render_map: mapTool,
+  };
 
 
 
 
-  let systemPrompt = 'You are a helpful AI assistant with live Google Search access enabled for real-time news, weather, and current information. Never claim that you lack internet or live news access. When generating large tables or detailed lists, always provide complete, unabridged rows and details rather than truncating early. When you use the fetchUrl tool to retrieve content from a URL, always synthesize the information and write a clear, thorough, and helpful final text answer to the user. Whenever a user asks for a map or location view of a place, output a fenced code block with language "map" containing valid JSON: `{"lat": number, "lng": number, "label": "Place Name"}` in addition to a short helpful description. If saveTableToNeonTool is used, keep tool arguments clean without redundant whitespace.';
+  let systemPrompt = 'You are a helpful AI assistant with live Google Search access enabled for real-time news, weather, and current information. Never claim that you lack internet or live news access. When generating large tables or detailed lists, always provide complete, unabridged rows and details rather than truncating early. When you use the fetchUrl tool to retrieve content from a URL, always synthesize the information and write a clear, thorough, and helpful final text answer to the user. When asked for a map, regions, markers, or routes, call the render_map tool. If saveTableToNeonTool is used, keep tool arguments clean without redundant whitespace.';
 
   if (promptTablesInfo.length > 0) {
     const tableSpecsText = promptTablesInfo
@@ -392,7 +395,7 @@ export async function POST(request: Request) {
       tools: toolsConfig,
 
       maxOutputTokens: 16384,
-      stopWhen: stepCountIs(10),
+      stopWhen: stepCountIs(3),
       onStepFinish: (step) => {
         const s = step as Record<string, unknown>;
         console.log('[API/CHAT] finish:', {
@@ -410,7 +413,7 @@ export async function POST(request: Request) {
       onError: ({ error }) => {
         console.error('[API/CHAT] streamText onError:', error);
       },
-      onFinish: async ({ text, finishReason, usage }) => {
+      onFinish: async ({ text, finishReason, usage, steps, toolResults }) => {
         console.log('[API/CHAT] finish:', { finishReason, usage });
         console.log('[API/CHAT] streamText onFinish. Length:', text?.length || 0);
 
@@ -619,22 +622,96 @@ export async function POST(request: Request) {
           finalContentToSave += "\n\n⚠️ *Incomplete prompt output — no data was appended to the database. Please retry.*";
         }
 
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const parts: Array<any> = [];
+        if (text && text.trim().length > 0) {
+          parts.push({ type: 'text', text });
+        }
+        if (steps) {
+          for (const step of steps) {
+            if (step.toolResults) {
+              for (const tr of step.toolResults) {
+                // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                const trAny = tr as any;
+                const resVal = trAny.output ?? trAny.result;
+                const argVal = trAny.input ?? trAny.args;
+                parts.push({
+                  type: `tool-${trAny.toolName}`,
+                  toolName: trAny.toolName,
+                  output: resVal,
+                  args: argVal,
+                  toolInvocation: {
+                    toolName: trAny.toolName,
+                    result: resVal,
+                    args: argVal,
+                    state: 'result',
+                  }
+                });
+              }
+            } else if (step.toolCalls) {
+              for (const tc of step.toolCalls) {
+                // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                const tcAny = tc as any;
+                const argVal = tcAny.input ?? tcAny.args;
+                parts.push({
+                  type: `tool-${tcAny.toolName}`,
+                  toolName: tcAny.toolName,
+                  input: argVal,
+                  toolInvocation: {
+                    toolName: tcAny.toolName,
+                    args: argVal,
+                    state: 'call',
+                  }
+                });
+              }
+            }
+          }
+        }
+        if (toolResults) {
+          for (const tr of toolResults) {
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            const trAny = tr as any;
+            const resVal = trAny.output ?? trAny.result;
+            const argVal = trAny.input ?? trAny.args;
+            if (!parts.some((p) => p.output === resVal || p.input === argVal)) {
+              parts.push({
+                type: `tool-${trAny.toolName}`,
+                toolName: trAny.toolName,
+                output: resVal,
+                args: argVal,
+                toolInvocation: {
+                  toolName: trAny.toolName,
+                  result: resVal,
+                  args: argVal,
+                  state: 'result',
+                }
+              });
+            }
+          }
+        }
+
+        if (parts.length === 0) {
+          parts.push({ type: 'text', text: finalContentToSave });
+        }
+
         const assistantMsgId = crypto.randomUUID();
         await sql`
-          INSERT INTO messages (id, thread_id, role, content, sources) VALUES (${assistantMsgId}, ${threadId}, 'assistant', ${finalContentToSave}, ${JSON.stringify(fetchedSources)})
+          INSERT INTO messages (id, thread_id, role, content, sources, parts) VALUES (${assistantMsgId}, ${threadId}, 'assistant', ${finalContentToSave}, ${JSON.stringify(fetchedSources)}, ${JSON.stringify(parts)})
         `;
       },
     });
 
-    console.log('[API/CHAT] Returning text stream response');
-    const responseStream = result.toTextStreamResponse();
+    console.log('[API/CHAT] Returning UI message stream response');
+    const responseStream = result.toUIMessageStreamResponse();
     return responseStream;
   } catch (err: unknown) {
     const errorMessage = err instanceof Error ? err.message : String(err);
     console.error('[API/CHAT] Error:', err);
     const assistantMsgId = crypto.randomUUID();
+    const errText = `⚠️ Gemini API Error: ${errorMessage}`;
+    const errParts = [{ type: 'text', text: errText }];
     await sql`
-      INSERT INTO messages (id, thread_id, role, content, sources) VALUES (${assistantMsgId}, ${threadId}, 'assistant', ${`⚠️ Gemini API Error: ${errorMessage}`}, ${JSON.stringify([])})
+      INSERT INTO messages (id, thread_id, role, content, sources, parts) VALUES (${assistantMsgId}, ${threadId}, 'assistant', ${errText}, ${JSON.stringify([])}, ${JSON.stringify(errParts)})
     `.catch((dbErr) => console.error('[API/CHAT] Failed to persist error message:', dbErr));
 
     return new NextResponse(`⚠️ Gemini API Error: ${errorMessage}`, {
