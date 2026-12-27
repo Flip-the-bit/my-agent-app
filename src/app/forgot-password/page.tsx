@@ -73,7 +73,7 @@ export default function ForgotPasswordPage() {
         return;
       }
 
-      window.location.href = "/login?reset=1";
+      window.location.assign("/login?reset=1");
     } catch (err: any) {
       setError(err?.message || "An unexpected error occurred.");
       setLoading(false);

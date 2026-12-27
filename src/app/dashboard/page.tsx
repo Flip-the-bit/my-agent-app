@@ -2,6 +2,11 @@
 
 import { useState, useEffect, useRef } from "react";
 import { authClient } from "@/lib/auth/client";
+import dynamic from "next/dynamic";
+import type { MapMarker, MapArea, MapConnector } from "@/components/InteractiveMap";
+
+const InteractiveMap = dynamic(() => import("@/components/InteractiveMap"), { ssr: false });
+
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
@@ -38,7 +43,7 @@ export default function DashboardPage() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [dailyUsage, setDailyUsage] = useState<{ used: number; limit: number; remaining: number } | null>(null);
 
-  const [messages, setMessages] = useState<Array<{ id: string; role: string; content: string; toolInvocations?: Array<{ toolCallId: string; toolName: string; state: string; result?: { url?: string } }> }>>([]);
+  const [messages, setMessages] = useState<Array<{ id: string; role: string; content: string; toolInvocations?: Array<{ toolCallId: string; toolName: string; state: string; result?: Record<string, unknown> }> }>>([]);
   const [input, setInput] = useState("");
   const [selectedPrompt, setSelectedPrompt] = useState<{ id: number; title: string; userInstruction?: string } | null>(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -681,7 +686,7 @@ export default function DashboardPage() {
 
       const reader = res.body?.getReader();
       const decoder = new TextDecoder();
-      const assistantMsg: { id: string; role: string; content: string; toolInvocations?: Array<{ toolCallId: string; toolName: string; state: string; result?: { url?: string } }> } = {
+      const assistantMsg: { id: string; role: string; content: string; toolInvocations?: Array<{ toolCallId: string; toolName: string; state: string; result?: Record<string, unknown> }> } = {
         id: crypto.randomUUID(),
         role: "assistant",
         content: "",
@@ -1005,18 +1010,36 @@ export default function DashboardPage() {
                       </ReactMarkdown>
                     </div>
                   )}
-                  {m.toolInvocations && m.toolInvocations.map((toolInvocation: { toolCallId: string; toolName: string; state: string; result?: { url?: string } }) => {
+                  {m.toolInvocations && m.toolInvocations.map((toolInvocation: { toolCallId: string; toolName: string; state: string; result?: Record<string, unknown> }) => {
                     const { toolCallId, toolName, state, result } = toolInvocation;
-                    if (state === "result" && toolName === "fetchUrl" && result?.url) {
-                      return (
-                        <div key={toolCallId} className="mt-3 pt-3 border-t border-slate-800/80 text-xs text-indigo-300 flex items-center gap-1.5">
-                          <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-                          <span className="font-semibold">Cited Source:</span>
-                          <a href={result.url} target="_blank" rel="noreferrer" className="underline hover:text-indigo-200 truncate">
-                            {result.url}
-                          </a>
-                        </div>
-                      );
+                    if (state === "result") {
+                      if (toolName === "fetchUrl" && result && typeof result.url === "string") {
+                        return (
+                          <div key={toolCallId} className="mt-3 pt-3 border-t border-slate-800/80 text-xs text-indigo-300 flex items-center gap-1.5">
+                            <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                            <span className="font-semibold">Cited Source:</span>
+                            <a href={result.url} target="_blank" rel="noreferrer" className="underline hover:text-indigo-200 truncate">
+                              {result.url}
+                            </a>
+                          </div>
+                        );
+                      }
+                      if ((toolName === "render_map" || toolName === "tool-render_map") && (result || (toolInvocation as Record<string, unknown>).output || (toolInvocation as Record<string, unknown>).input || (toolInvocation as Record<string, unknown>).args)) {
+                        const inv = toolInvocation as Record<string, unknown>;
+                        const mapData = result || inv.output || inv.input || inv.args || {};
+                        return (
+                          <div key={toolCallId} className="my-2">
+                            <InteractiveMap
+                              title={String((mapData as Record<string, unknown>).title || "Map")}
+                              center={(mapData as Record<string, unknown>).center as [number, number] | undefined}
+                              zoom={typeof (mapData as Record<string, unknown>).zoom === "number" ? ((mapData as Record<string, unknown>).zoom as number) : undefined}
+                              markers={(mapData as Record<string, unknown>).markers as MapMarker[]}
+                              areas={(mapData as Record<string, unknown>).areas as MapArea[]}
+                              connectors={(mapData as Record<string, unknown>).connectors as MapConnector[]}
+                            />
+                          </div>
+                        );
+                      }
                     }
                     return null;
                   })}

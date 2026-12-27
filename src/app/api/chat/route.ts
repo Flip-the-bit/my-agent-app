@@ -5,6 +5,8 @@ import { auth } from '@/lib/auth/server';
 import { streamText, generateText, stepCountIs, tool } from 'ai';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { z } from 'zod';
+import { mapTool } from '@/lib/tools/map-tool';
+
 
 if (!process.env.GEMINI_API_KEY && process.env.GEMINI_API) {
   process.env.GEMINI_API_KEY = process.env.GEMINI_API;
@@ -344,7 +346,7 @@ export async function POST(request: Request) {
 
 
   const toolsConfig = useCustomTools
-    ? { fetchUrl: fetchUrlTool, saveTableToNeon: saveTableToNeonTool }
+    ? { fetchUrl: fetchUrlTool, saveTableToNeon: saveTableToNeonTool, render_map: mapTool }
     : undefined;
 
 

@@ -1,0 +1,349 @@
+"use client";
+
+import React, { useEffect, useRef } from "react";
+import * as maplibregl from "maplibre-gl";
+import "maplibre-gl/dist/maplibre-gl.css";
+import { Globe, RotateCcw } from "lucide-react";
+
+export interface MapMarker {
+  id: string;
+  lng: number;
+  lat: number;
+  title: string;
+  description?: string;
+  color?: string;
+}
+
+export interface MapArea {
+  id: string;
+  label: string;
+  coordinates: [number, number][];
+  color?: string;
+  fillOpacity?: number;
+}
+
+export interface MapConnector {
+  id: string;
+  label?: string;
+  coordinates: [number, number][];
+  color?: string;
+  dashed?: boolean;
+}
+
+export interface InteractiveMapProps {
+  title: string;
+  center?: [number, number];
+  zoom?: number;
+  markers?: MapMarker[];
+  areas?: MapArea[];
+  connectors?: MapConnector[];
+}
+export default function InteractiveMap({
+  title,
+  center,
+  zoom,
+  markers = [],
+  areas = [],
+  connectors = [],
+}: InteractiveMapProps) {
+  const mapContainerRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<maplibregl.Map | null>(null);
+  const markersRef = useRef<maplibregl.Marker[]>([]);
+
+  const markerCount = markers.length;
+  const areaCount = areas.length;
+  const connectorCount = connectors.length;
+
+  const handleResetView = () => {
+    if (!mapRef.current) return;
+    const bounds = new maplibregl.LngLatBounds();
+    let hasCoords = false;
+
+    markers.forEach((m) => {
+      bounds.extend([m.lng, m.lat]);
+      hasCoords = true;
+    });
+
+    areas.forEach((a) => {
+      a.coordinates.forEach((coord) => {
+        bounds.extend(coord);
+        hasCoords = true;
+      });
+    });
+
+    connectors.forEach((c) => {
+      c.coordinates.forEach((coord) => {
+        bounds.extend(coord);
+        hasCoords = true;
+      });
+    });
+
+    if (hasCoords && !zoom) {
+      mapRef.current.fitBounds(bounds, { padding: 50, maxZoom: 12 });
+    } else {
+      mapRef.current.jumpTo({
+        center: center ?? [0, 20],
+        zoom: zoom ?? 2,
+      });
+    }
+  };
+  useEffect(() => {
+    if (!mapContainerRef.current) return;
+
+    const map = new maplibregl.Map({
+      container: mapContainerRef.current,
+      style: "https://openfreemap.org/styles/liberty",
+      center: center ?? [0, 20],
+      zoom: zoom ?? 2,
+    });
+
+    map.addControl(new maplibregl.NavigationControl(), "top-right");
+    mapRef.current = map;
+
+    map.on("load", () => {
+      // 1. Areas
+      if (areas.length > 0) {
+        const areaFeatures = areas.map((area) => {
+          const ring = [...area.coordinates];
+          if (
+            ring.length > 0 &&
+            (ring[0][0] !== ring[ring.length - 1][0] ||
+              ring[0][1] !== ring[ring.length - 1][1])
+          ) {
+            ring.push(ring[0]);
+          }
+
+          let sumLng = 0;
+          let sumLat = 0;
+          area.coordinates.forEach(([lng, lat]) => {
+            sumLng += lng;
+            sumLat += lat;
+          });
+          const centroid: [number, number] = [
+            sumLng / area.coordinates.length,
+            sumLat / area.coordinates.length,
+          ];
+
+          return {
+            type: "Feature" as const,
+            properties: {
+              id: area.id,
+              label: area.label,
+              color: area.color || "#3b82f6",
+              fillOpacity: area.fillOpacity ?? 0.22,
+            },
+            geometry: {
+              type: "Polygon" as const,
+              coordinates: [ring],
+            },
+            centroid,
+          };
+        });
+
+        const areaGeoJson: GeoJSON.FeatureCollection = {
+          type: "FeatureCollection",
+          features: areaFeatures.map((f) => ({
+            type: "Feature",
+            properties: f.properties,
+            geometry: f.geometry,
+          })),
+        };
+
+        map.addSource("areas-source", {
+          type: "geojson",
+          data: areaGeoJson,
+        });
+
+        map.addLayer({
+          id: "areas-fill",
+          type: "fill",
+          source: "areas-source",
+          paint: {
+            "fill-color": ["get", "color"],
+            "fill-opacity": ["get", "fillOpacity"],
+          },
+        });
+
+        map.addLayer({
+          id: "areas-outline",
+          type: "line",
+          source: "areas-source",
+          paint: {
+            "line-color": ["get", "color"],
+            "line-width": 2,
+          },
+        });
+
+        const labelFeatures: GeoJSON.FeatureCollection = {
+          type: "FeatureCollection",
+          features: areaFeatures.map((f) => ({
+            type: "Feature",
+            properties: { label: f.properties.label },
+            geometry: {
+              type: "Point",
+              coordinates: f.centroid,
+            },
+          })),
+        };
+
+        map.addSource("areas-labels-source", {
+          type: "geojson",
+          data: labelFeatures,
+        });
+
+        map.addLayer({
+          id: "areas-labels",
+          type: "symbol",
+          source: "areas-labels-source",
+          layout: {
+            "text-field": ["get", "label"],
+            "text-font": ["Open Sans Bold", "Arial Unicode MS Bold"],
+            "text-size": 12,
+            "text-anchor": "center",
+          },
+          paint: {
+            "text-color": "#1e293b",
+            "text-halo-color": "#ffffff",
+            "text-halo-width": 1.5,
+          },
+        });
+      }
+
+
+
+
+      // 2. Connectors
+      if (connectors.length > 0) {
+        const connectorFeatures = connectors.map((connector) => ({
+          type: "Feature" as const,
+          properties: {
+            id: connector.id,
+            label: connector.label || "",
+            color: connector.color || "#f59e0b",
+            dashed: connector.dashed ? "true" : "false",
+          },
+          geometry: {
+            type: "LineString" as const,
+            coordinates: connector.coordinates,
+          },
+        }));
+
+        const connectorGeoJson: GeoJSON.FeatureCollection = {
+          type: "FeatureCollection",
+          features: connectorFeatures,
+        };
+
+        map.addSource("connectors-source", {
+          type: "geojson",
+          data: connectorGeoJson,
+        });
+
+        map.addLayer({
+          id: "connectors-line",
+          type: "line",
+          source: "connectors-source",
+          paint: {
+            "line-color": ["get", "color"],
+            "line-width": 3,
+            "line-dasharray": [
+              "case",
+              ["==", ["get", "dashed"], "true"],
+              ["literal", [2, 2]],
+              ["literal", [1, 0]],
+            ],
+          },
+        });
+      }
+
+      // 3. Markers
+      markers.forEach((m) => {
+        const el = document.createElement("div");
+        el.className = "custom-map-marker";
+        el.style.width = "28px";
+        el.style.height = "28px";
+        el.style.borderRadius = "50%";
+        el.style.backgroundColor = m.color || "#ef4444";
+        el.style.border = "2px solid #ffffff";
+        el.style.boxShadow = "0 4px 6px -1px rgba(0, 0, 0, 0.3)";
+        el.style.cursor = "pointer";
+
+        const popup = new maplibregl.Popup({ offset: 25 }).setHTML(
+          `<div style="color: #0f172a; font-family: sans-serif; padding: 4px;">` +
+            `<h4 style="font-weight: 700; font-size: 14px; margin-bottom: 2px;">${m.title}</h4>` +
+            (m.description ? `<p style="font-size: 12px; color: #475569; margin: 0;">${m.description}</p>` : "") +
+          `</div>`
+        );
+
+        const marker = new maplibregl.Marker({ element: el })
+          .setLngLat([m.lng, m.lat])
+          .setPopup(popup)
+          .addTo(map);
+
+        markersRef.current.push(marker);
+      });
+
+      // 4. Auto-Fit Bounds
+      const bounds = new maplibregl.LngLatBounds();
+      let hasCoords = false;
+
+      markers.forEach((m) => {
+        bounds.extend([m.lng, m.lat]);
+        hasCoords = true;
+      });
+
+      areas.forEach((a) => {
+        a.coordinates.forEach((coord) => {
+          bounds.extend(coord);
+          hasCoords = true;
+        });
+      });
+
+      connectors.forEach((c) => {
+        c.coordinates.forEach((coord) => {
+          bounds.extend(coord);
+          hasCoords = true;
+        });
+      });
+
+      if (hasCoords && !zoom) {
+        map.fitBounds(bounds, { padding: 50, maxZoom: 12 });
+      }
+    });
+
+    return () => {
+      markersRef.current.forEach((m) => m.remove());
+      markersRef.current = [];
+      map.remove();
+      mapRef.current = null;
+    };
+  }, [center, zoom, markers, areas, connectors]);
+
+  return (
+    <div className="my-4 overflow-hidden rounded-xl border border-slate-700/80 bg-slate-950 shadow-xl">
+      <div className="flex items-center justify-between bg-slate-900 px-4 py-2.5 border-b border-slate-800 text-xs font-medium text-slate-200">
+        <div className="flex items-center gap-2.5 truncate">
+          <div className="p-1 rounded bg-indigo-500/20 text-indigo-400">
+            <Globe className="h-4 w-4" />
+          </div>
+          <span className="font-semibold text-sm text-slate-100 truncate">{title}</span>
+          <div className="flex items-center gap-1.5 ml-2 text-slate-400 text-xs">
+            {markerCount > 0 && <span className="bg-slate-800 px-2 py-0.5 rounded-full">{markerCount} markers</span>}
+            {areaCount > 0 && <span className="bg-slate-800 px-2 py-0.5 rounded-full">{areaCount} areas</span>}
+            {connectorCount > 0 && <span className="bg-slate-800 px-2 py-0.5 rounded-full">{connectorCount} connectors</span>}
+          </div>
+        </div>
+        <button
+          onClick={handleResetView}
+          className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs transition-colors shrink-0 ml-2"
+          title="Reset map view"
+        >
+          <RotateCcw className="h-3 w-3" />
+          <span>Reset View</span>
+        </button>
+      </div>
+      <div className="h-80 w-full relative">
+        <div ref={mapContainerRef} className="absolute inset-0 w-full h-full" />
+      </div>
+    </div>
+  );
+}
