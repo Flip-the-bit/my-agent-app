@@ -355,7 +355,7 @@ export async function POST(request: Request) {
 
 
 
-  let systemPrompt = 'You are a helpful AI assistant with live Google Search access enabled for real-time news, weather, and current information. Never claim that you lack internet or live news access. When generating large tables or detailed lists, always provide complete, unabridged rows and details rather than truncating early. When you use the fetchUrl tool to retrieve content from a URL, always synthesize the information and write a clear, thorough, and helpful final text answer to the user. When asked for a map, regions, markers, or routes, call the render_map tool. If saveTableToNeonTool is used, keep tool arguments clean without redundant whitespace.';
+  let systemPrompt = 'You are a helpful AI assistant with live Google Search access enabled for real-time news, weather, and current information. Never claim that you lack internet or live news access. When generating large tables or detailed lists, always provide complete, unabridged rows and details rather than truncating early. When you use the fetchUrl tool to retrieve content from a URL, always synthesize the information and write a clear, thorough, and helpful final text answer to the user. IMPORTANT: Only call the render_map tool when the user explicitly asks for a map, geographic visualization, locations/markers on a map, borders/regions, or routes/connections—NEVER for general questions (such as weather forecasts, facts, or music analysis) where a map was not requested. If saveTableToNeonTool is used, keep tool arguments clean without redundant whitespace.';
 
   if (promptTablesInfo.length > 0) {
     const tableSpecsText = promptTablesInfo

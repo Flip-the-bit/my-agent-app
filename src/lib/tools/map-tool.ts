@@ -7,7 +7,7 @@ const latLngObject = z.object({
 });
 
 export const mapTool = tool({
-  description: 'Instruct Gemini to call render_map whenever the user asks to show places, regions, borders/zones, routes, networks, or connections on a map (world, country, or local scale). Gemini should supply accurate { lng, lat } coordinates directly.',
+  description: 'Instruct Gemini to call render_map ONLY when the user explicitly asks for a map, geographic visualization, locations/markers on a map, borders/regions, or routes/connections. Never call render_map for general questions (like weather forecasts, facts, or music analysis) where a map was not requested. Gemini should supply accurate { lng, lat } coordinates directly.',
   inputSchema: z.object({
     title: z.string().describe("Short title for the map"),
     center: latLngObject.optional().describe("{ lng, lat } fallback center"),

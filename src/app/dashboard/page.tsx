@@ -1045,21 +1045,18 @@ export default function DashboardPage() {
                                 const toolInv = pRecord.toolInvocation as Record<string, unknown> | undefined;
                                 const payload = pRecord.output ?? pRecord.input ?? pRecord.result ?? pRecord.args ?? toolInv?.result ?? toolInv?.args;
                                 const payloadRecord = payload as Record<string, unknown> | null;
-                                return payloadRecord && typeof payloadRecord === "object" && Array.isArray(payloadRecord.markers) && (Array.isArray(payloadRecord.areas) || Array.isArray(payloadRecord.connectors));
+                                return payloadRecord && typeof payloadRecord === "object" && (payloadRecord.title || Array.isArray(payloadRecord.markers) || Array.isArray(payloadRecord.areas) || Array.isArray(payloadRecord.connectors));
                               })() ||
-                              (part.type && part.type.startsWith("tool-")) ||
-                              part.type === "dynamic-tool" ||
-                              part.type === "tool-invocation" ||
-                              part.type === "tool-call" ||
                               (part.type && part.type.includes("render_map"));
 
                             if (isMapTool) {
                               if (mapRendered) return null;
                               // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                              const data = (part as any).output ?? (part as any).input ?? (part as any).args ?? (part as any).result ?? (part as any).toolInvocation?.result ?? (part as any).toolInvocation?.args;
-                              if (data && typeof data === "object" && data !== null) {
+                              const mapPayload = (part as any).output ?? (part as any).input ?? (part as any).result ?? (part as any).args ?? (part as any).toolInvocation?.result ?? (part as any).toolInvocation?.args;
+                              
+                              if (mapPayload && typeof mapPayload === "object" && mapPayload !== null) {
                                 mapRendered = true;
-                                const md = data as Record<string, unknown>;
+                                const md = mapPayload as Record<string, unknown>;
                                 return (
                                   <div key={pIdx} className="my-2">
                                     <InteractiveMap
@@ -1073,12 +1070,17 @@ export default function DashboardPage() {
                                   </div>
                                 );
                               }
-                              return (
-                                <div key={pIdx} className="my-2 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-indigo-300 flex items-center gap-2">
-                                  <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-400" />
-                                  <span>Generating interactive map...</span>
-                                </div>
-                              );
+
+                              if (part.state === "input-streaming" || part.state === "call") {
+                                return (
+                                  <div key={pIdx} className="my-2 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-indigo-300 flex items-center gap-2">
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-400" />
+                                    <span>Generating interactive map...</span>
+                                  </div>
+                                );
+                              }
+
+                              return null;
                             }
 
                             return null;
@@ -1105,22 +1107,6 @@ export default function DashboardPage() {
                             <a href={result.url} target="_blank" rel="noreferrer" className="underline hover:text-indigo-200 truncate">
                               {result.url}
                             </a>
-                          </div>
-                        );
-                      }
-                      if ((toolName === "render_map" || toolName === "tool-render_map") && (result || (toolInvocation as Record<string, unknown>).output || (toolInvocation as Record<string, unknown>).input || (toolInvocation as Record<string, unknown>).args)) {
-                        const inv = toolInvocation as Record<string, unknown>;
-                        const mapData = result || inv.output || inv.input || inv.args || {};
-                        return (
-                          <div key={toolCallId} className="my-2">
-                            <InteractiveMap
-                              title={String((mapData as Record<string, unknown>).title || "Map")}
-                              center={(mapData as Record<string, unknown>).center as [number, number] | undefined}
-                              zoom={typeof (mapData as Record<string, unknown>).zoom === "number" ? ((mapData as Record<string, unknown>).zoom as number) : undefined}
-                              markers={(mapData as Record<string, unknown>).markers as MapMarker[]}
-                              areas={(mapData as Record<string, unknown>).areas as MapArea[]}
-                              connectors={(mapData as Record<string, unknown>).connectors as MapConnector[]}
-                            />
                           </div>
                         );
                       }

@@ -1,12 +1,16 @@
 "use client";
 
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useMemo } from "react";
 import * as maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { Globe, RotateCcw } from "lucide-react";
 
 if (typeof window !== "undefined") {
-  maplibregl.setWorkerUrl("/maplibre-gl-csp-worker.js");
+  try {
+    maplibregl.setWorkerUrl("/maplibre-gl-csp-worker.js");
+  } catch {
+    // already set
+  }
 }
 
 export interface MapMarker {
@@ -36,11 +40,56 @@ export interface MapConnector {
 
 export interface InteractiveMapProps {
   title: string;
-  center?: [number, number];
+  center?: [number, number] | { lng: number; lat: number };
   zoom?: number;
-  markers?: MapMarker[];
-  areas?: MapArea[];
-  connectors?: MapConnector[];
+  markers?: MapMarker[] | unknown[];
+  areas?: MapArea[] | unknown[];
+  connectors?: MapConnector[] | unknown[];
+}
+
+function normalizePoint(pt: unknown): [number, number] | null {
+  if (Array.isArray(pt) && pt.length >= 2) {
+    const lng = Number(pt[0]);
+    const lat = Number(pt[1]);
+    if (!Number.isNaN(lng) && !Number.isNaN(lat)) {
+      return [lng, lat];
+    }
+  }
+  if (pt && typeof pt === "object") {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const obj = pt as any;
+    const lngVal =
+      obj.lng ??
+      obj.lon ??
+      obj.longitude ??
+      (Array.isArray(obj.coordinates) ? obj.coordinates[0] : undefined);
+    const latVal =
+      obj.lat ??
+      obj.latitude ??
+      (Array.isArray(obj.coordinates) ? obj.coordinates[1] : undefined);
+    const lng = Number(lngVal);
+    const lat = Number(latVal);
+    if (!Number.isNaN(lng) && !Number.isNaN(lat)) {
+      return [lng, lat];
+    }
+  }
+  return null;
+}
+
+function normalizeCoordList(coords: unknown): [number, number][] {
+  if (!Array.isArray(coords)) return [];
+  let raw = coords;
+  if (raw.length > 0 && Array.isArray(raw[0]) && Array.isArray(raw[0][0])) {
+    raw = raw[0];
+  }
+  const result: [number, number][] = [];
+  for (const item of raw) {
+    const pt = normalizePoint(item);
+    if (pt) {
+      result.push(pt);
+    }
+  }
+  return result;
 }
 export default function InteractiveMap({
   title,
@@ -54,28 +103,94 @@ export default function InteractiveMap({
   const mapRef = useRef<maplibregl.Map | null>(null);
   const markersRef = useRef<maplibregl.Marker[]>([]);
 
-  const markerCount = markers.length;
-  const areaCount = areas.length;
-  const connectorCount = connectors.length;
+  const normalizedCenter = useMemo((): [number, number] => normalizePoint(center) ?? [0, 20], [center]);
+
+  const normalizedMarkers = useMemo(() => (Array.isArray(markers) ? markers : [])
+    .map((m, idx) => {
+      const pt =
+        normalizePoint(m) ??
+        (m && typeof m === "object"
+          ? normalizePoint({
+              // eslint-disable-next-line @typescript-eslint/no-explicit-any
+              lng: (m as any).lng,
+              // eslint-disable-next-line @typescript-eslint/no-explicit-any
+              lat: (m as any).lat,
+            })
+          : null);
+      return {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        id: (m as any).id ?? `marker-${idx}`,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        title: (m as any).title ?? "Marker",
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        description: (m as any).description,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        color: (m as any).color,
+        lng: pt ? pt[0] : 0,
+        lat: pt ? pt[1] : 0,
+        valid: pt !== null,
+      };
+    })
+    .filter((m) => m.valid), [markers]);
+
+  const normalizedAreas = useMemo(() => (Array.isArray(areas) ? areas : [])
+    .map((a, idx) => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const coords = normalizeCoordList((a as any).coordinates);
+      return {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        id: (a as any).id ?? `area-${idx}`,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        label: (a as any).label ?? "",
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        color: (a as any).color,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        fillOpacity: (a as any).fillOpacity,
+        coordinates: coords,
+      };
+    })
+    .filter((a) => a.coordinates.length > 0), [areas]);
+
+  const normalizedConnectors = useMemo(() => (Array.isArray(connectors) ? connectors : [])
+    .map((c, idx) => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const coords = normalizeCoordList((c as any).coordinates);
+      return {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        id: (c as any).id ?? `connector-${idx}`,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        label: (c as any).label,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        color: (c as any).color,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        dashed: (c as any).dashed,
+        coordinates: coords,
+      };
+    })
+    .filter((c) => c.coordinates.length > 0), [connectors]);
+
+  const markerCount = normalizedMarkers.length;
+  const areaCount = normalizedAreas.length;
+  const connectorCount = normalizedConnectors.length;
 
   const handleResetView = () => {
     if (!mapRef.current) return;
     const bounds = new maplibregl.LngLatBounds();
     let hasCoords = false;
 
-    markers.forEach((m) => {
+    normalizedMarkers.forEach((m) => {
       bounds.extend([m.lng, m.lat]);
       hasCoords = true;
     });
 
-    areas.forEach((a) => {
+    normalizedAreas.forEach((a) => {
       a.coordinates.forEach((coord) => {
         bounds.extend(coord);
         hasCoords = true;
       });
     });
 
-    connectors.forEach((c) => {
+    normalizedConnectors.forEach((c) => {
       c.coordinates.forEach((coord) => {
         bounds.extend(coord);
         hasCoords = true;
@@ -86,11 +201,30 @@ export default function InteractiveMap({
       mapRef.current.fitBounds(bounds, { padding: 50, maxZoom: 12 });
     } else {
       mapRef.current.jumpTo({
-        center: center ?? [0, 20],
+        center: normalizedCenter,
         zoom: zoom ?? 2,
       });
     }
   };
+
+  const mapSignature = JSON.stringify({
+    title,
+    center: normalizedCenter,
+    zoom,
+    markers: normalizedMarkers,
+    areas: normalizedAreas,
+    connectors: normalizedConnectors,
+  });
+
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const normalizedPayload = useMemo(() => ({
+    normalizedCenter,
+    normalizedMarkers,
+    normalizedAreas,
+    normalizedConnectors,
+    zoom,
+  }), [normalizedCenter, normalizedMarkers, normalizedAreas, normalizedConnectors, zoom]);
+
   useEffect(() => {
     if (!mapContainerRef.current) return;
 
@@ -116,7 +250,7 @@ export default function InteractiveMap({
           },
         ],
       },
-      center: center ?? [0, 20],
+      center: normalizedCenter,
       zoom: zoom ?? 2,
     });
 
@@ -126,8 +260,8 @@ export default function InteractiveMap({
     map.on("load", () => {
       map.resize();
       // 1. Areas
-      if (areas.length > 0) {
-        const areaFeatures = areas.map((area) => {
+      if (normalizedAreas.length > 0) {
+        const areaFeatures = normalizedAreas.map((area) => {
           const ring = [...area.coordinates];
           if (
             ring.length > 0 &&
@@ -143,10 +277,13 @@ export default function InteractiveMap({
             sumLng += lng;
             sumLat += lat;
           });
-          const centroid: [number, number] = [
-            sumLng / area.coordinates.length,
-            sumLat / area.coordinates.length,
-          ];
+          const centroid: [number, number] =
+            area.coordinates.length > 0
+              ? [
+                  sumLng / area.coordinates.length,
+                  sumLat / area.coordinates.length,
+                ]
+              : [0, 0];
 
           return {
             type: "Feature" as const,
@@ -237,8 +374,8 @@ export default function InteractiveMap({
 
 
       // 2. Connectors
-      if (connectors.length > 0) {
-        const connectorFeatures = connectors.map((connector) => ({
+      if (normalizedConnectors.length > 0) {
+        const connectorFeatures = normalizedConnectors.map((connector) => ({
           type: "Feature" as const,
           properties: {
             id: connector.id,
@@ -280,7 +417,7 @@ export default function InteractiveMap({
       }
 
       // 3. Markers
-      markers.forEach((m) => {
+      normalizedMarkers.forEach((m) => {
         const el = document.createElement("div");
         el.className = "custom-map-marker";
         el.style.width = "28px";
@@ -294,8 +431,10 @@ export default function InteractiveMap({
         const popup = new maplibregl.Popup({ offset: 25 }).setHTML(
           `<div style="color: #0f172a; font-family: sans-serif; padding: 4px;">` +
             `<h4 style="font-weight: 700; font-size: 14px; margin-bottom: 2px;">${m.title}</h4>` +
-            (m.description ? `<p style="font-size: 12px; color: #475569; margin: 0;">${m.description}</p>` : "") +
-          `</div>`
+            (m.description
+              ? `<p style="font-size: 12px; color: #475569; margin: 0;">${m.description}</p>`
+              : "") +
+            `</div>`
         );
 
         const marker = new maplibregl.Marker({ element: el })
@@ -310,19 +449,19 @@ export default function InteractiveMap({
       const bounds = new maplibregl.LngLatBounds();
       let hasCoords = false;
 
-      markers.forEach((m) => {
+      normalizedMarkers.forEach((m) => {
         bounds.extend([m.lng, m.lat]);
         hasCoords = true;
       });
 
-      areas.forEach((a) => {
+      normalizedAreas.forEach((a) => {
         a.coordinates.forEach((coord) => {
           bounds.extend(coord);
           hasCoords = true;
         });
       });
 
-      connectors.forEach((c) => {
+      normalizedConnectors.forEach((c) => {
         c.coordinates.forEach((coord) => {
           bounds.extend(coord);
           hasCoords = true;
@@ -340,7 +479,14 @@ export default function InteractiveMap({
       map.remove();
       mapRef.current = null;
     };
-  }, [center, zoom, markers, areas, connectors]);
+  }, [
+    mapSignature,
+    normalizedAreas,
+    normalizedCenter,
+    normalizedConnectors,
+    normalizedMarkers,
+    zoom,
+  ]);
 
   return (
     <div className="my-4 overflow-hidden rounded-xl border border-slate-700/80 bg-slate-950 shadow-xl">
