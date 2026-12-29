@@ -90,8 +90,8 @@ export default function InteractiveChart({
   const firstSeriesKey = safeSeries[0]?.key ?? "value1";
 
   return (
-    <div className="my-4 overflow-hidden rounded-xl border border-slate-700/80 bg-slate-950 shadow-xl">
-      <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-900 px-4 py-3 border-b border-slate-800 text-xs text-slate-200">
+    <div className="my-4 flex flex-col w-full overflow-hidden rounded-xl border border-slate-700/80 bg-slate-950 shadow-xl">
+      <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900 px-4 py-3 border-b border-slate-800 text-xs text-slate-200 w-full">
         <div className="flex items-center gap-2.5 truncate">
           <div className="p-1 rounded bg-indigo-500/20 text-indigo-400">
             <BarChart3 className="h-4 w-4" />
@@ -121,9 +121,21 @@ export default function InteractiveChart({
               </button>
             ))}
           </div>
+
+          <button
+            onClick={handleDownloadCsv}
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs transition-colors shrink-0"
+            title="Download CSV"
+          >
+            <Download className="h-3 w-3" />
+            <span>CSV</span>
+          </button>
+        </div>
+      </div>
+
       <div className="p-4 w-full bg-slate-950">
         <div style={{ width: "100%", height: 360 }}>
-          <ResponsiveContainer width="100%" height="100%">
+          <ResponsiveContainer width="100%" height={360}>
             {activeType === "bar" ? (
               <BarChart data={safeData} margin={{ top: 10, right: 20, left: 0, bottom: 20 }}>
                 <CartesianGrid strokeDasharray="3 3" opacity={0.2} stroke="#64748b" />
@@ -196,17 +208,6 @@ export default function InteractiveChart({
               </RadarChart>
             )}
           </ResponsiveContainer>
-        </div>
-      </div>
-
-          <button
-            onClick={handleDownloadCsv}
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs transition-colors shrink-0"
-            title="Download CSV"
-          >
-            <Download className="h-3 w-3" />
-            <span>CSV</span>
-          </button>
         </div>
       </div>
     </div>

@@ -91,7 +91,36 @@ export async function POST(request: Request) {
   }
 
   const latestMessageContent = messages[messages.length - 1]?.content || "";
-  if (promptTablesInfo.length > 0 && /chart|graph|plot|trend|visual|compare|comparison|visualize/i.test(latestMessageContent)) {
+  if (promptId && /chart|graph|plot|database|stored|table|rows/i.test(latestMessageContent)) {
+    try {
+      const ptRecords = await sql.query("SELECT logical_name, physical_table_name FROM prompt_tables WHERE prompt_id = $1 ORDER BY id ASC", [Number(promptId)]);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const ptRows = (ptRecords as any).rows ?? ptRecords;
+      const tablesToFetch = Array.isArray(ptRows) ? ptRows.slice(0, 3) : [];
+      let dbRowsSummary = "";
+      for (const pt of tablesToFetch) {
+        const physicalTableName = pt.physical_table_name || pt.physical_table;
+        if (physicalTableName) {
+          try {
+            const rowRes = await sql.query(`SELECT * FROM public."${physicalTableName}" LIMIT 100`, []);
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            const rows = (rowRes as any).rows ?? rowRes;
+            if (Array.isArray(rows) && rows.length > 0) {
+              dbRowsSummary += `\nTable "${pt.logical_name || physicalTableName}":\n${JSON.stringify(rows)}\n`;
+            }
+          } catch (e) {
+            console.warn(`[API/CHAT] Failed to fetch rows for table ${physicalTableName}:`, e);
+          }
+        }
+      }
+      if (dbRowsSummary) {
+        promptTextToCombine = (promptTextToCombine ? promptTextToCombine + "\n\n" : "") +
+          `\n\n### STORED NEON DATABASE ROWS FOR THIS PROMPT (USE THIS DATA DIRECTLY):\n${dbRowsSummary}\n\n*Note: You DO have access to the user's stored Neon database rows provided above—use them directly to answer questions or call ` + "`render_chart`" + `.*`;
+      }
+    } catch (err) {
+      console.warn('[API/CHAT] Failed to query prompt_tables for context injection:', err);
+    }
+  } else if (promptTablesInfo.length > 0 && /chart|graph|plot|trend|visual|compare|comparison|visualize/i.test(latestMessageContent)) {
     for (const pt of promptTablesInfo) {
       try {
         const queryRes = await sql.query(`SELECT * FROM public."${pt.physical_table}" LIMIT 100`, []);
