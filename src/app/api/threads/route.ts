@@ -38,10 +38,11 @@ export async function GET(request: Request) {
   }
 
   const threads = await sql`
-    SELECT id, title, created_at 
-    FROM threads 
-    WHERE user_id = ${userId} 
-    ORDER BY created_at DESC
+    SELECT t.id, t.title, t.created_at, t.prompt_id, sp.title AS prompt_title
+    FROM threads t
+    LEFT JOIN saved_prompts sp ON t.prompt_id = sp.id
+    WHERE t.user_id = ${userId}
+    ORDER BY t.created_at DESC
   `;
 
   return NextResponse.json({ threads, dailyUsage });

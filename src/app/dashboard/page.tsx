@@ -37,10 +37,20 @@ interface Thread {
   created_at: string;
 }
 
+const rawModelId = process.env.NEXT_PUBLIC_GEMINI_MODEL ?? "gemini-3.5-flash-lite";
+const formatModelDisplayName = (modelId: string) => {
+  if (!modelId) return "Gemini Assistant";
+  return modelId
+    .split("-")
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(" ");
+};
+const modelDisplayName = formatModelDisplayName(rawModelId);
 export default function DashboardPage() {
   const { data: session, isPending } = authClient.useSession();
   const [threads, setThreads] = useState<Thread[]>([]);
   const [currentThreadId, setCurrentThreadId] = useState<string | null>(null);
+  const [threadPromptMap, setThreadPromptMap] = useState<Record<string, { id: number; title: string; userInstruction?: string }>>({});
   const [loadingThreads, setLoadingThreads] = useState(true);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [dailyUsage, setDailyUsage] = useState<{ used: number; limit: number; remaining: number } | null>(null);
@@ -107,6 +117,7 @@ export default function DashboardPage() {
   const [copyTableData, setCopyTableData] = useState<boolean>(false);
   const [isDuplicating, setIsDuplicating] = useState<boolean>(false);
 
+  const [tableFilters, setTableFilters] = useState<Record<string, { draftColumn: string; draftQuery: string; chips: Array<{ id: string; column: string; columnLabel: string; value: string }> }>>({});
   const [isChangePasswordOpen, setIsChangePasswordOpen] = useState(false);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -114,7 +125,16 @@ export default function DashboardPage() {
   const [isChangingPassword, setIsChangingPassword] = useState(false);
   const [passwordFeedback, setPasswordFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
-  const [tableFilters, setTableFilters] = useState<Record<string, { draftColumn: string; draftQuery: string; chips: Array<{ id: string; column: string; columnLabel: string; value: string }> }>>({});
+  const handleClearPrompt = () => {
+    setSelectedPrompt(null);
+    if (currentThreadId) {
+      setThreadPromptMap((prev) => {
+        const copy = { ...prev };
+        delete copy[currentThreadId];
+        return copy;
+      });
+    }
+  };
   const [tableSorts, setTableSorts] = useState<Record<string, { colIndex: number; direction: "asc" | "desc" } | null>>({});
   const [editingTableRowKey, setEditingTableRowKey] = useState<string | null>(null);
   const [editRowData, setEditRowData] = useState<Record<string, string>>({});
@@ -559,12 +579,18 @@ export default function DashboardPage() {
       const res = await fetch("/api/threads", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title: "New Conversation" }),
+        body: JSON.stringify({
+          title: "New Conversation",
+          ...(selectedPrompt ? { promptId: selectedPrompt.id } : {}),
+        }),
       });
       if (res.ok) {
         const newThread = await res.json();
         setThreads((prev) => [newThread, ...prev]);
         setCurrentThreadId(newThread.id);
+        if (selectedPrompt) {
+          setThreadPromptMap((prev) => ({ ...prev, [newThread.id]: selectedPrompt }));
+        }
         setMessages([]);
         fetchUsage();
       }
@@ -594,6 +620,37 @@ export default function DashboardPage() {
       if (res.ok) {
         const data = await res.json();
         setMessages(data.messages || []);
+        let foundP: { id: number; title: string; userInstruction?: string } | null = null;
+        if (data.prompt_id) {
+          const foundPrompt = prompts.find((p) => p.id === Number(data.prompt_id));
+          if (foundPrompt) {
+            foundP = { id: foundPrompt.id, title: foundPrompt.title, userInstruction: foundPrompt.user_instruction };
+          } else {
+            const msgWithPrompt = (data.messages || []).find((m: { prompt_id?: number; prompt_title?: string; joined_prompt_title?: string }) => m.prompt_id && (m.prompt_title || m.joined_prompt_title));
+            if (msgWithPrompt) {
+              foundP = { id: Number(msgWithPrompt.prompt_id), title: String(msgWithPrompt.prompt_title || msgWithPrompt.joined_prompt_title), userInstruction: "" };
+            }
+          }
+        } else {
+          const msgWithPrompt = (data.messages || []).find((m: { prompt_id?: number; prompt_title?: string; joined_prompt_title?: string }) => m.prompt_id && (m.prompt_title || m.joined_prompt_title));
+          if (msgWithPrompt) {
+            foundP = { id: Number(msgWithPrompt.prompt_id), title: String(msgWithPrompt.prompt_title || msgWithPrompt.joined_prompt_title), userInstruction: "" };
+          } else {
+            const threadObj = threads.find((t) => t.id === threadId) as { prompt_id?: number; prompt_title?: string } | undefined;
+            if (threadObj?.prompt_id && threadObj?.prompt_title) {
+              foundP = { id: Number(threadObj.prompt_id), title: String(threadObj.prompt_title), userInstruction: "" };
+            }
+          }
+        }
+
+        if (foundP) {
+          setSelectedPrompt(foundP);
+          setThreadPromptMap((prev) => ({ ...prev, [threadId]: foundP }));
+        } else if (threadPromptMap[threadId]) {
+          setSelectedPrompt(threadPromptMap[threadId]);
+        } else {
+          setSelectedPrompt(null);
+        }
       }
     } catch (err) {
       console.error("Failed to load messages", err);
@@ -667,8 +724,11 @@ export default function DashboardPage() {
 
     const promptIdToSend = selectedPrompt?.id;
 
+    if (currentThreadId && selectedPrompt) {
+      setThreadPromptMap((prev) => ({ ...prev, [currentThreadId]: selectedPrompt }));
+    }
+
     setInput("");
-    setSelectedPrompt(null);
 
     const userMsg = {
       id: crypto.randomUUID(),
@@ -998,8 +1058,39 @@ export default function DashboardPage() {
             </button>
             <h1 className="text-base font-semibold text-white flex items-center gap-2">
               <Sparkles className="h-4 w-4 text-indigo-400" />
-              <span>Gemini 3.8 Flash Assistant</span>
+              <span>{modelDisplayName}</span>
             </h1>
+            <div className="hidden md:flex items-center ml-2">
+                {selectedPrompt ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-600/20 border border-indigo-500/30 px-3 py-1 text-xs font-medium text-indigo-300 shadow-sm" title={`Prompt: ${selectedPrompt.title}`}>
+                    <BookOpen className="h-3 w-3 text-indigo-400 shrink-0" />
+                    <span>Prompt: {selectedPrompt.title}</span>
+                    <button
+                      type="button"
+                      onClick={handleClearPrompt}
+                      className="ml-1 text-slate-400 hover:text-white rounded-full p-0.5 hover:bg-slate-800 transition-colors"
+                      title="Clear prompt"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-900 border border-slate-800 px-3 py-1 text-xs text-slate-400">
+                    <span>No stored prompt active</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsPromptLibraryOpen(true);
+                        fetchPrompts();
+                        fetchUsers();
+                      }}
+                      className="text-indigo-400 hover:text-indigo-300 underline font-medium ml-1"
+                    >
+                      Select Prompt
+                    </button>
+                  </span>
+                )}
+              </div>
           </div>
           <div className="flex items-center gap-3">
             <div className="hidden sm:block text-xs text-slate-400 bg-slate-900 px-3 py-1.5 rounded-full border border-slate-800" title="Resets daily at 00:00 UTC">
@@ -1063,6 +1154,14 @@ export default function DashboardPage() {
                   m.role === "user" ? "flex-row-reverse" : "flex-row"
                 }`}
               >
+                  {(m as { prompt_title?: string; joined_prompt_title?: string }).prompt_title || (m as { prompt_title?: string; joined_prompt_title?: string }).joined_prompt_title ? (
+                    <div className="mb-2">
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-900/60 border border-indigo-500/30 px-2.5 py-0.5 text-xs font-medium text-indigo-300 shadow-sm" title={`Prompt: ${(m as { prompt_title?: string; joined_prompt_title?: string }).prompt_title || (m as { prompt_title?: string; joined_prompt_title?: string }).joined_prompt_title}`}>
+                        <BookOpen className="h-3 w-3 shrink-0" />
+                        <span>Prompt: {(m as { prompt_title?: string; joined_prompt_title?: string }).prompt_title || (m as { prompt_title?: string; joined_prompt_title?: string }).joined_prompt_title}</span>
+                      </span>
+                    </div>
+                  ) : null}
                 <div
                   className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl font-bold ${
                     m.role === "user"
@@ -1087,11 +1186,12 @@ export default function DashboardPage() {
                         const match = m.content.match(/^(\[Using: [^\]]+\])\n?([\s\S]*)$/);
                         if (match) {
                           const [, usingPart, rest] = match;
+                          const promptTitleOnly = usingPart.replace(/^\[Using:\s*|\s*\]$/g, "");
                           return (
                             <div className="flex flex-col gap-1.5">
-                              <span className="inline-flex items-center gap-1.5 self-start rounded-full bg-indigo-700/50 border border-indigo-400/30 px-2.5 py-0.5 text-xs font-medium text-indigo-200">
+                              <span className="inline-flex items-center gap-1.5 self-start rounded-full bg-indigo-700/50 border border-indigo-400/30 px-2.5 py-0.5 text-xs font-medium text-indigo-200" title={'@prompt - ' + promptTitleOnly}>
                                 <BookOpen className="h-3 w-3 shrink-0" />
-                                <span>{usingPart.replace(/^\[|\]$/g, "")}</span>
+                                <span>@prompt &middot; {promptTitleOnly}</span>
                               </span>
                               {rest && <span>{rest}</span>}
                             </div>
@@ -1286,13 +1386,16 @@ export default function DashboardPage() {
             {selectedPrompt && (
               <div className="flex flex-col gap-1">
                 <div className="flex items-center">
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-600/20 border border-indigo-500/30 px-3 py-1 text-xs font-medium text-indigo-300 shadow-sm">
+                  <span 
+                    className="inline-flex items-center gap-1.5 rounded-full bg-indigo-600/20 border border-indigo-500/30 px-3 py-1 text-xs font-medium text-indigo-300 shadow-sm truncate max-w-full"
+                    title={`@prompt · ${selectedPrompt.title}`}
+                  >
                     <BookOpen className="h-3 w-3 text-indigo-400 shrink-0" />
-                    <span>Using: {selectedPrompt.title}</span>
+                    <span className="truncate">@prompt · {selectedPrompt.title}</span>
                     <button
                       type="button"
-                      onClick={() => setSelectedPrompt(null)}
-                      className="ml-1 text-slate-400 hover:text-white rounded-full p-0.5 hover:bg-slate-800 transition-colors"
+                      onClick={handleClearPrompt}
+                      className="ml-1 text-slate-400 hover:text-white rounded-full p-0.5 hover:bg-slate-800 transition-colors shrink-0"
                       title="Clear prompt"
                     >
                       <X className="h-3 w-3" />

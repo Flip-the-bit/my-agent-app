@@ -46,6 +46,9 @@ export async function ensureTables() {
       updated_at TIMESTAMPTZ DEFAULT NOW()
     );
   `;
+  await sql`ALTER TABLE threads ADD COLUMN IF NOT EXISTS prompt_id INT REFERENCES saved_prompts(id) ON DELETE SET NULL;`;
+  await sql`ALTER TABLE messages ADD COLUMN IF NOT EXISTS prompt_id INT REFERENCES saved_prompts(id) ON DELETE SET NULL;`;
+  await sql`ALTER TABLE messages ADD COLUMN IF NOT EXISTS prompt_title TEXT;`;
 
   await sql`
     CREATE TABLE IF NOT EXISTS prompt_tables (

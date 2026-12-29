@@ -53,19 +53,49 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Invalid request payload' }, { status: 400 });
   }
 
+  const latestMessageContent = messages[messages.length - 1]?.content || "";
+
+  // Scope Resolution Rules:
+  // - /@prompt\b/i -> scopeMode = "prompt_db" (if active promptId; otherwise fallback to "chat_only")
+  // - /@db\b/i -> scopeMode = "all_db"
+  // - /@chat\b/i -> scopeMode = "chat_only"
+  // - No tag (auto): Default to "chat_only" UNLESS user message explicitly mentions database/stored scope keywords
+  //   AND a stored promptId is active -> resolve to "prompt_db".
+  
+  let scopeMode: "chat_only" | "prompt_db" | "all_db" = "chat_only";
+
+  if (/@db\b/i.test(latestMessageContent)) {
+    scopeMode = "all_db";
+  } else if (/@prompt\b/i.test(latestMessageContent)) {
+    scopeMode = promptId ? "prompt_db" : "chat_only";
+  } else if (/@chat\b/i.test(latestMessageContent)) {
+    scopeMode = "chat_only";
+  } else {
+    // auto scope
+    const hasDbKeywords = /(\bdatabase\b|\bstored\b|\bneon\b|\ball albums\b|\ball tracks\b|\ball rows\b|\bsaved tables?\b)/i.test(latestMessageContent);
+    if (hasDbKeywords && promptId) {
+      scopeMode = "prompt_db";
+    } else {
+      scopeMode = "chat_only";
+    }
+  }
+
   let promptTextToCombine: string | null = null;
   let promptTablesInfo: Array<{ logical_name: string; physical_table: string; unique_keys: string[]; headers: string[] }> = [];
   let registeredPromptTables: Array<{ id: number; physical_table: string; unique_keys: string[]; headers: string[] }> = [];
+  
   if (promptId) {
     const promptRecord = await sql`
       SELECT id, user_id, manager_user_id, title, prompt_text, is_shared FROM saved_prompts WHERE id = ${Number(promptId)}
     `;
     if (promptRecord.length > 0) {
-      const p = promptRecord[0] as { user_id?: string; manager_user_id?: string; prompt_text?: string; is_shared?: boolean };
+      const p = promptRecord[0] as { user_id?: string; manager_user_id?: string; title?: string; prompt_text?: string; is_shared?: boolean };
       const managerId = p.manager_user_id || p.user_id;
       const allowed = managerId === userId || Boolean(p.is_shared) || adminOwner;
       if (allowed) {
-        promptTextToCombine = p.prompt_text || null;
+        if (scopeMode === "prompt_db") {
+          promptTextToCombine = p.prompt_text || null;
+        }
       }
     }
 
@@ -90,8 +120,7 @@ export async function POST(request: Request) {
     }));
   }
 
-  const latestMessageContent = messages[messages.length - 1]?.content || "";
-  if (promptId && /chart|graph|plot|database|stored|table|rows/i.test(latestMessageContent)) {
+  if (scopeMode === "prompt_db" && promptId) {
     try {
       const ptRecords = await sql.query("SELECT logical_name, physical_table_name FROM prompt_tables WHERE prompt_id = $1 ORDER BY id ASC", [Number(promptId)]);
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -120,7 +149,34 @@ export async function POST(request: Request) {
     } catch (err) {
       console.warn('[API/CHAT] Failed to query prompt_tables for context injection:', err);
     }
-  } else if (promptTablesInfo.length > 0 && /chart|graph|plot|trend|visual|compare|comparison|visualize/i.test(latestMessageContent)) {
+  } else if (scopeMode === "all_db") {
+    try {
+      const allPtRecords = await sql.query("SELECT pt.logical_name, pt.physical_table, sp.title AS prompt_title FROM prompt_tables pt JOIN saved_prompts sp ON pt.prompt_id = sp.id ORDER BY pt.id ASC LIMIT 10", []);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const allPtRows = (allPtRecords as any).rows ?? allPtRecords;
+      let allDbSummary = "";
+      for (const pt of Array.isArray(allPtRows) ? allPtRows : []) {
+        const physicalTableName = pt.physical_table;
+        if (physicalTableName) {
+          try {
+            const rowRes = await sql.query(`SELECT * FROM public."${physicalTableName}" LIMIT 50`, []);
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            const rows = (rowRes as any).rows ?? rowRes;
+            if (Array.isArray(rows) && rows.length > 0) {
+              allDbSummary += `\nPrompt "${pt.prompt_title}" - Table "${pt.logical_name}":\n${JSON.stringify(rows)}\n`;
+            }
+          } catch (e) {
+            console.warn(`[API/CHAT] Failed to fetch rows for table ${physicalTableName}:`, e);
+          }
+        }
+      }
+      if (allDbSummary) {
+        promptTextToCombine = `\n\n### ALL STORED NEON DATABASE ROWS (@db scope):\n${allDbSummary}\n\n*Note: You have access to all stored Neon database rows across all prompts above—use them directly to answer questions or call ` + "`render_chart`" + `.*`;
+      }
+    } catch (err) {
+      console.warn('[API/CHAT] Failed to query all prompt_tables for @db context injection:', err);
+    }
+  } else if (scopeMode === "chat_only" && promptTablesInfo.length > 0 && /chart|graph|plot|trend|visual|compare|comparison|visualize/i.test(latestMessageContent)) {
     for (const pt of promptTablesInfo) {
       try {
         const queryRes = await sql.query(`SELECT * FROM public."${pt.physical_table}" LIMIT 100`, []);
@@ -136,11 +192,9 @@ export async function POST(request: Request) {
     }
   }
 
-
   const existingThread = await sql`
     SELECT id, title FROM threads WHERE id = ${threadId} AND user_id = ${userId}
   `;
-
   if (existingThread.length === 0) {
     await sql`
       INSERT INTO threads (id, user_id, title) VALUES (${threadId}, ${userId}, 'New Conversation')
@@ -152,8 +206,16 @@ export async function POST(request: Request) {
   if (latestMessage?.role === 'user') {
     const userMsgId = crypto.randomUUID();
     const userParts = [{ type: 'text', text: latestMessage.content }];
+    let activePromptTitleForUser: string | null = null;
+    if (promptId) {
+      const pRec = await sql`SELECT title FROM saved_prompts WHERE id = ${Number(promptId)}`;
+      if (pRec.length > 0) {
+        activePromptTitleForUser = pRec[0].title;
+      }
+    }
     await sql`
-      INSERT INTO messages (id, thread_id, role, content, sources, parts) VALUES (${userMsgId}, ${threadId}, 'user', ${latestMessage.content}, ${JSON.stringify([])}, ${JSON.stringify(userParts)})
+      INSERT INTO messages (id, thread_id, role, content, sources, parts, prompt_id, prompt_title) 
+      VALUES (${userMsgId}, ${threadId}, 'user', ${latestMessage.content}, ${JSON.stringify([])}, ${JSON.stringify(userParts)}, ${promptId ? Number(promptId) : null}, ${activePromptTitleForUser})
     `;
 
     const threadRecord = await sql`
@@ -176,6 +238,11 @@ export async function POST(request: Request) {
       }
       await sql`
         UPDATE threads SET title = ${newTitle} WHERE id = ${threadId} AND user_id = ${userId}
+      `;
+    }
+    if (promptId) {
+      await sql`
+        UPDATE threads SET prompt_id = ${Number(promptId)} WHERE id = ${threadId} AND user_id = ${userId}
       `;
     }
   }
@@ -743,9 +810,18 @@ export async function POST(request: Request) {
           parts.push({ type: 'text', text: finalContentToSave });
         }
 
+        let activePromptTitleForMsg: string | null = null;
+        if (promptId) {
+          const pRec = await sql`SELECT title FROM saved_prompts WHERE id = ${Number(promptId)}`;
+          if (pRec.length > 0) {
+            activePromptTitleForMsg = pRec[0].title;
+          }
+        }
+
         const assistantMsgId = crypto.randomUUID();
         await sql`
-          INSERT INTO messages (id, thread_id, role, content, sources, parts) VALUES (${assistantMsgId}, ${threadId}, 'assistant', ${finalContentToSave}, ${JSON.stringify(fetchedSources)}, ${JSON.stringify(parts)})
+          INSERT INTO messages (id, thread_id, role, content, sources, parts, prompt_id, prompt_title) 
+          VALUES (${assistantMsgId}, ${threadId}, 'assistant', ${finalContentToSave}, ${JSON.stringify(fetchedSources)}, ${JSON.stringify(parts)}, ${promptId ? Number(promptId) : null}, ${activePromptTitleForMsg})
         `;
       },
     });
