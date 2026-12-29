@@ -6,6 +6,7 @@ import { streamText, generateText, stepCountIs, tool } from 'ai';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { z } from 'zod';
 import { mapTool } from '@/lib/tools/map-tool';
+import { chartTool } from '@/lib/tools/chart-tool';
 
 
 if (!process.env.GEMINI_API_KEY && process.env.GEMINI_API) {
@@ -89,6 +90,22 @@ export async function POST(request: Request) {
     }));
   }
 
+  const latestMessageContent = messages[messages.length - 1]?.content || "";
+  if (promptTablesInfo.length > 0 && /chart|graph|plot|trend|visual|compare|comparison|visualize/i.test(latestMessageContent)) {
+    for (const pt of promptTablesInfo) {
+      try {
+        const queryRes = await sql.query(`SELECT * FROM public."${pt.physical_table}" LIMIT 100`, []);
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const rows = (queryRes as any).rows ?? queryRes;
+        if (Array.isArray(rows) && rows.length > 0) {
+          promptTextToCombine = (promptTextToCombine ? promptTextToCombine + "\n\n" : "") +
+            `[Data Preview from Table "${pt.logical_name}":\n${JSON.stringify(rows.slice(0, 50))}\n]`;
+        }
+      } catch (err) {
+        console.warn(`[API/CHAT] Failed to preview table ${pt.physical_table} for chart:`, err);
+      }
+    }
+  }
 
 
   const existingThread = await sql`
@@ -350,12 +367,13 @@ export async function POST(request: Request) {
     fetchUrl: fetchUrlTool,
     saveTableToNeon: saveTableToNeonTool,
     render_map: mapTool,
+    render_chart: chartTool,
   };
 
 
 
 
-  let systemPrompt = 'You are a helpful AI assistant with live Google Search access enabled for real-time news, weather, and current information. Never claim that you lack internet or live news access. When generating large tables or detailed lists, always provide complete, unabridged rows and details rather than truncating early. When you use the fetchUrl tool to retrieve content from a URL, always synthesize the information and write a clear, thorough, and helpful final text answer to the user. IMPORTANT: Only call the render_map tool when the user explicitly asks for a map, geographic visualization, locations/markers on a map, borders/regions, or routes/connections—NEVER for general questions (such as weather forecasts, facts, or music analysis) where a map was not requested. If saveTableToNeonTool is used, keep tool arguments clean without redundant whitespace.';
+  let systemPrompt = 'You are a helpful AI assistant with live Google Search access enabled for real-time news, weather, and current information. Never claim that you lack internet or live news access. When generating large tables or detailed lists, always provide complete, unabridged rows and details rather than truncating early. When you use the fetchUrl tool to retrieve content from a URL, always synthesize the information and write a clear, thorough, and helpful final text answer to the user. \n\nTOOL SELECTION RULES:\n- Only call render_map when the user explicitly asks for a geographic map, locations, borders, or routes.\n- Only call render_chart when the user explicitly asks for a chart, bar/line/area/pie/radar graph, plot, or numerical data comparison.\n- NEVER call render_map merely because a country or city name appears in a statistical/chart question.\n\nIf saveTableToNeonTool is used, keep tool arguments clean without redundant whitespace.';
 
   if (promptTablesInfo.length > 0) {
     const tableSpecsText = promptTablesInfo
@@ -398,6 +416,8 @@ export async function POST(request: Request) {
       stopWhen: stepCountIs(3),
       onStepFinish: (step) => {
         const s = step as Record<string, unknown>;
+        const tcArr = Array.isArray(s.toolCalls) ? (s.toolCalls as Array<{ toolName?: string }>) : [];
+        console.log('[chat] toolCalls:', tcArr.map((t) => t.toolName));
         console.log('[API/CHAT] finish:', {
           finishReason: s.finishReason,
           usage: s.usage,
@@ -405,7 +425,7 @@ export async function POST(request: Request) {
         console.log('[API/CHAT] stepFinish:', {
           stepType: s.stepType,
           finishReason: s.finishReason,
-          toolCalls: Array.isArray(s.toolCalls) ? s.toolCalls.length : undefined,
+          toolCalls: tcArr.length,
           toolResults: Array.isArray(s.toolResults) ? s.toolResults.length : undefined,
           textLength: typeof s.text === 'string' ? s.text.length : undefined,
         });

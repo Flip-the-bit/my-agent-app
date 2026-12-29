@@ -4,8 +4,10 @@ import { useState, useEffect, useRef } from "react";
 import { authClient } from "@/lib/auth/client";
 import dynamic from "next/dynamic";
 import type { MapMarker, MapArea, MapConnector } from "@/components/InteractiveMap";
+import type { ChartSeries, ChartDataPoint } from "@/components/InteractiveChart";
 
 const InteractiveMap = dynamic(() => import("@/components/InteractiveMap"), { ssr: false });
+const InteractiveChart = dynamic(() => import("@/components/InteractiveChart"), { ssr: false });
 
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -427,21 +429,71 @@ export default function DashboardPage() {
   };
 
   const markdownComponents = {
-    code({ inline, className, children, ...props }: { inline?: boolean; className?: string; children?: React.ReactNode; [key: string]: unknown }) {
-      if (!inline) {
+    pre: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
+    code({ className, children, ...props }: { className?: string; children?: React.ReactNode; [key: string]: unknown }) {
+      const codeString = String(children ?? "").trim();
+      const isBlock = Boolean(className) || String(children).includes("\n");
+
+      if (!isBlock) {
         return (
-          <pre className="my-2 rounded-xl bg-slate-950 p-3.5 font-mono text-xs text-slate-200 overflow-x-auto border border-slate-800">
+          <code className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-xs text-indigo-200" {...props}>
+            {children}
+          </code>
+        );
+      }
+
+      let parsed: Record<string, unknown> | null = null;
+      try {
+        parsed = JSON.parse(codeString);
+      } catch {
+        // not valid JSON
+      }
+
+      if (parsed && typeof parsed === "object") {
+        if (Array.isArray(parsed.series) && Array.isArray(parsed.data)) {
+          return (
+            <div className="my-3">
+              <InteractiveChart
+                title={String(parsed.title ?? "Chart")}
+                subtitle={typeof parsed.subtitle === "string" ? parsed.subtitle : undefined}
+                chartType={parsed.chartType as "bar" | "line" | "area" | "pie" | "radar" | undefined}
+                xAxisLabel={typeof parsed.xAxisLabel === "string" ? parsed.xAxisLabel : undefined}
+                yAxisLabel={typeof parsed.yAxisLabel === "string" ? parsed.yAxisLabel : undefined}
+                series={(parsed.series as ChartSeries[]) ?? []}
+                data={(parsed.data as ChartDataPoint[]) ?? []}
+              />
+            </div>
+          );
+        }
+
+        const isMapPayload =
+          (Array.isArray(parsed.markers) || Array.isArray(parsed.areas) || Array.isArray(parsed.connectors)) &&
+          !(Array.isArray(parsed.series) && Array.isArray(parsed.data));
+
+        if (isMapPayload) {
+          return (
+            <div className="my-3">
+              <InteractiveMap
+                title={String(parsed.title ?? "Map")}
+                center={parsed.center as [number, number] | undefined}
+                zoom={typeof parsed.zoom === "number" ? parsed.zoom : undefined}
+                markers={(parsed.markers as MapMarker[]) ?? []}
+                areas={(parsed.areas as MapArea[]) ?? []}
+                connectors={(parsed.connectors as MapConnector[]) ?? []}
+              />
+            </div>
+          );
+        }
+      }
+
+      return (
+        <div className="my-3 rounded-xl bg-slate-950 p-3.5 font-mono text-xs text-slate-200 overflow-x-auto border border-slate-800">
+          <pre className="!bg-transparent !p-0 !m-0 !border-0 !text-inherit">
             <code className={className} {...props}>
               {children}
             </code>
           </pre>
-        );
-      }
-
-      return (
-        <code className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-xs text-indigo-200" {...props}>
-          {children}
-        </code>
+        </div>
       );
     },
     table({ children }: { children?: React.ReactNode }) {
@@ -649,6 +701,7 @@ export default function DashboardPage() {
         role: string;
         content: string;
         mapData?: unknown;
+        chartData?: unknown;
         parts?: Array<{ type: string; text?: string; toolName?: string; output?: unknown; input?: unknown; [key: string]: unknown }>;
         toolInvocations?: Array<{ toolCallId: string; toolName: string; state: string; result?: Record<string, unknown> }>;
       } = {
@@ -661,6 +714,7 @@ export default function DashboardPage() {
       setMessages((prev) => [...prev, assistantMsg]);
 
       let buffer = "";
+      const toolNamesById = new Map<string, string>();
       if (reader) {
         while (true) {
           const { done, value } = await reader.read();
@@ -680,23 +734,50 @@ export default function DashboardPage() {
                 const event = JSON.parse(jsonStr);
                   if (event.type === "text-delta" && typeof event.delta === "string") {
                     assistantMsg.content += event.delta;
-                    // Update or push text part
                     const textPart = assistantMsg.parts?.find((p) => p.type === "text");
                     if (textPart) {
                       textPart.text = (textPart.text || "") + event.delta;
                     } else {
                       assistantMsg.parts = [...(assistantMsg.parts || []), { type: "text", text: event.delta }];
                     }
+                  } else if (event.type === "tool-input-available" && event.toolCallId) {
+                    if (event.toolName) {
+                      toolNamesById.set(event.toolCallId, event.toolName);
+                    }
+                    if (event.toolName === "render_chart" && event.input && typeof event.input === "object" && event.input !== null) {
+                      assistantMsg.chartData = event.input;
+                    }
+                    if (event.toolName === "render_map" && event.input && typeof event.input === "object" && event.input !== null) {
+                      assistantMsg.mapData = event.input;
+                    }
+                    assistantMsg.parts = [...(assistantMsg.parts || []), event];
+                  } else if (event.type === "tool-output-available" && event.toolCallId) {
+                    const resolvedToolName = event.toolName ?? toolNamesById.get(event.toolCallId);
+                    if (resolvedToolName) {
+                      event.toolName = resolvedToolName;
+                    }
+                    const outputObj = event.output && typeof event.output === "object" ? (event.output as Record<string, unknown>) : null;
+                    const isChartOutput = resolvedToolName === "render_chart" || (outputObj && Array.isArray(outputObj.series) && Array.isArray(outputObj.data));
+                    const isMapOutput = resolvedToolName === "render_map" || (outputObj && (outputObj.title || Array.isArray(outputObj.markers) || Array.isArray(outputObj.areas) || Array.isArray(outputObj.connectors)));
+
+                    if (isChartOutput && event.output) {
+                      assistantMsg.chartData = event.output;
+                    }
+                    if (isMapOutput && event.output) {
+                      assistantMsg.mapData = event.output;
+                    }
+                    assistantMsg.parts = [...(assistantMsg.parts || []), event];
                   } else if (
                     event.type === "tool-output-available" ||
                     event.type === "tool-input-available" ||
                     event.type === "tool-call" ||
                     event.type === "tool-result" ||
                     event.toolName === "render_map" ||
-                    (event.type && event.type.includes("render_map"))
+                    event.toolName === "render_chart" ||
+                    (event.type && (event.type.includes("render_map") || event.type.includes("render_chart")))
                   ) {
                     const payload = event.output ?? event.input ?? event.result ?? event.args;
-                    if (payload && typeof payload === "object" && payload !== null) {
+                    if (payload && typeof payload === "object" && payload !== null && event.toolName === "render_map") {
                       assistantMsg.mapData = payload;
                     }
                     assistantMsg.parts = [...(assistantMsg.parts || []), event];
@@ -1024,6 +1105,7 @@ export default function DashboardPage() {
                       {m.parts && Array.isArray(m.parts) && m.parts.length > 0 ? (
                         (() => {
                           let mapRendered = false;
+                          let chartRendered = false;
                           return m.parts.map((part, pIdx) => {
                             if (part.type === "text") {
                               return (
@@ -1045,7 +1127,7 @@ export default function DashboardPage() {
                                 const toolInv = pRecord.toolInvocation as Record<string, unknown> | undefined;
                                 const payload = pRecord.output ?? pRecord.input ?? pRecord.result ?? pRecord.args ?? toolInv?.result ?? toolInv?.args;
                                 const payloadRecord = payload as Record<string, unknown> | null;
-                                return payloadRecord && typeof payloadRecord === "object" && (payloadRecord.title || Array.isArray(payloadRecord.markers) || Array.isArray(payloadRecord.areas) || Array.isArray(payloadRecord.connectors));
+                                return payloadRecord && typeof payloadRecord === "object" && !(Array.isArray(payloadRecord.series) && Array.isArray(payloadRecord.data)) && (payloadRecord.title || Array.isArray(payloadRecord.markers) || Array.isArray(payloadRecord.areas) || Array.isArray(payloadRecord.connectors));
                               })() ||
                               (part.type && part.type.includes("render_map"));
 
@@ -1055,20 +1137,23 @@ export default function DashboardPage() {
                               const mapPayload = (part as any).output ?? (part as any).input ?? (part as any).result ?? (part as any).args ?? (part as any).toolInvocation?.result ?? (part as any).toolInvocation?.args;
                               
                               if (mapPayload && typeof mapPayload === "object" && mapPayload !== null) {
-                                mapRendered = true;
-                                const md = mapPayload as Record<string, unknown>;
-                                return (
-                                  <div key={pIdx} className="my-2">
-                                    <InteractiveMap
-                                      title={String(md.title ?? "Map")}
-                                      center={md.center as [number, number] | undefined}
-                                      zoom={typeof md.zoom === "number" ? md.zoom : undefined}
-                                      markers={(md.markers as MapMarker[]) ?? []}
-                                      areas={(md.areas as MapArea[]) ?? []}
-                                      connectors={(md.connectors as MapConnector[]) ?? []}
-                                    />
-                                  </div>
-                                );
+                                const mp = mapPayload as Record<string, unknown>;
+                                if (!(Array.isArray(mp.series) && Array.isArray(mp.data))) {
+                                  mapRendered = true;
+                                  const md = mapPayload as Record<string, unknown>;
+                                  return (
+                                    <div key={pIdx} className="my-2">
+                                      <InteractiveMap
+                                        title={String(md.title ?? "Map")}
+                                        center={md.center as [number, number] | undefined}
+                                        zoom={typeof md.zoom === "number" ? md.zoom : undefined}
+                                        markers={(md.markers as MapMarker[]) ?? []}
+                                        areas={(md.areas as MapArea[]) ?? []}
+                                        connectors={(md.connectors as MapConnector[]) ?? []}
+                                      />
+                                    </div>
+                                  );
+                                }
                               }
 
                               if (part.state === "input-streaming" || part.state === "call") {
@@ -1082,6 +1167,56 @@ export default function DashboardPage() {
 
                               return null;
                             }
+                            const isChartTool =
+                              part.type === "tool-render_chart" ||
+                              (part as Record<string, unknown>).toolName === "render_chart" ||
+                              ((part as Record<string, unknown>).toolInvocation as Record<string, unknown>)?.toolName === "render_chart" ||
+                              (() => {
+                                const pRecord = part as Record<string, unknown>;
+                                const toolInv = pRecord.toolInvocation as Record<string, unknown> | undefined;
+                                const payload = pRecord.output ?? pRecord.input ?? pRecord.result ?? pRecord.args ?? toolInv?.result ?? toolInv?.args;
+                                const payloadRecord = payload as Record<string, unknown> | null;
+                                return payloadRecord && typeof payloadRecord === "object" && Array.isArray(payloadRecord.series) && Array.isArray(payloadRecord.data);
+                              })() ||
+                              (part.type && part.type.includes("render_chart") && !part.type.includes("render_map"));
+
+                            if (isChartTool) {
+                              if (chartRendered) return null;
+                              // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                              const chartPayload = (part as any).output ?? (part as any).input ?? (part as any).result ?? (part as any).args ?? (part as any).toolInvocation?.result ?? (part as any).toolInvocation?.args;
+
+                              if (chartPayload && typeof chartPayload === "object" && chartPayload !== null) {
+                                const cd = chartPayload as Record<string, unknown>;
+                                if (Array.isArray(cd.series) && Array.isArray(cd.data)) {
+                                  chartRendered = true;
+                                  return (
+                                    <div key={pIdx} className="my-2">
+                                      <InteractiveChart
+                                        title={String(cd.title ?? "Chart")}
+                                        subtitle={typeof cd.subtitle === "string" ? cd.subtitle : undefined}
+                                        chartType={cd.chartType as "bar" | "line" | "area" | "pie" | "radar" | undefined}
+                                        xAxisLabel={typeof cd.xAxisLabel === "string" ? cd.xAxisLabel : undefined}
+                                        yAxisLabel={typeof cd.yAxisLabel === "string" ? cd.yAxisLabel : undefined}
+                                        series={(cd.series as ChartSeries[]) ?? []}
+                                        data={(cd.data as ChartDataPoint[]) ?? []}
+                                      />
+                                    </div>
+                                  );
+                                }
+                              }
+
+                              if (part.state === "input-streaming" || part.state === "call") {
+                                return (
+                                  <div key={pIdx} className="my-2 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-indigo-300 flex items-center gap-2">
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-400" />
+                                    <span>Generating interactive chart...</span>
+                                  </div>
+                                );
+                              }
+
+                              return null;
+                            }
+
 
                             return null;
                           });
