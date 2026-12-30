@@ -49,9 +49,12 @@ export async function POST(request: Request) {
 
   const body = await request.json().catch(() => ({}));
   const { messages, threadId, promptId } = body;
+  const activePromptId = body.promptId ?? body.activePromptId ?? null;
   if (!threadId || !messages || !Array.isArray(messages)) {
     return NextResponse.json({ error: 'Invalid request payload' }, { status: 400 });
   }
+
+  console.log('[API/CHAT] scopeMode, activePromptId:', { promptId, activePromptId });
 
   const latestMessageContent = messages[messages.length - 1]?.content || "";
 
@@ -67,26 +70,30 @@ export async function POST(request: Request) {
   if (/@db\b/i.test(latestMessageContent)) {
     scopeMode = "all_db";
   } else if (/@prompt\b/i.test(latestMessageContent)) {
-    scopeMode = promptId ? "prompt_db" : "chat_only";
+    scopeMode = activePromptId ? "prompt_db" : "chat_only";
   } else if (/@chat\b/i.test(latestMessageContent)) {
     scopeMode = "chat_only";
   } else {
     // auto scope
     const hasDbKeywords = /(\bdatabase\b|\bstored\b|\bneon\b|\ball albums\b|\ball tracks\b|\ball rows\b|\bsaved tables?\b)/i.test(latestMessageContent);
-    if (hasDbKeywords && promptId) {
+    if (hasDbKeywords && activePromptId) {
       scopeMode = "prompt_db";
     } else {
       scopeMode = "chat_only";
     }
   }
 
+  console.log('[API/CHAT] scopeMode:', scopeMode, 'activePromptId:', activePromptId);
+
+  const effectivePromptId = activePromptId ?? promptId;
+
   let promptTextToCombine: string | null = null;
   let promptTablesInfo: Array<{ logical_name: string; physical_table: string; unique_keys: string[]; headers: string[] }> = [];
   let registeredPromptTables: Array<{ id: number; physical_table: string; unique_keys: string[]; headers: string[] }> = [];
   
-  if (promptId) {
+  if (effectivePromptId) {
     const promptRecord = await sql`
-      SELECT id, user_id, manager_user_id, title, prompt_text, is_shared FROM saved_prompts WHERE id = ${Number(promptId)}
+      SELECT id, user_id, manager_user_id, title, prompt_text, is_shared FROM saved_prompts WHERE id = ${Number(effectivePromptId)}
     `;
     if (promptRecord.length > 0) {
       const p = promptRecord[0] as { user_id?: string; manager_user_id?: string; title?: string; prompt_text?: string; is_shared?: boolean };
@@ -102,7 +109,7 @@ export async function POST(request: Request) {
     const ptRecords = await sql`
       SELECT id, logical_name, physical_table, unique_keys, headers 
       FROM prompt_tables 
-      WHERE prompt_id = ${Number(promptId)}
+      WHERE prompt_id = ${Number(effectivePromptId)}
       ORDER BY id ASC
     `;
     promptTablesInfo = ptRecords.map((r) => ({
@@ -120,58 +127,90 @@ export async function POST(request: Request) {
     }));
   }
 
-  if (scopeMode === "prompt_db" && promptId) {
+  if (scopeMode === "prompt_db" && effectivePromptId) {
     try {
-      const ptRecords = await sql.query("SELECT logical_name, physical_table_name FROM prompt_tables WHERE prompt_id = $1 ORDER BY id ASC", [Number(promptId)]);
+      const ptRecords = await sql.query("SELECT logical_name, physical_table FROM prompt_tables WHERE prompt_id = $1 ORDER BY id ASC", [Number(effectivePromptId)]);
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const ptRows = (ptRecords as any).rows ?? ptRecords;
-      const tablesToFetch = Array.isArray(ptRows) ? ptRows.slice(0, 3) : [];
       let dbRowsSummary = "";
-      for (const pt of tablesToFetch) {
-        const physicalTableName = pt.physical_table_name || pt.physical_table;
+      for (const pt of Array.isArray(ptRows) ? ptRows : []) {
+        const physicalTableName = pt.physical_table;
         if (physicalTableName) {
           try {
+            const countRes = await sql.query(`SELECT COUNT(*)::int AS total FROM public."${physicalTableName}"`, []);
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            const countRows = (countRes as any).rows ?? countRes;
+            const exactTotal = Array.isArray(countRows) && countRows[0] ? countRows[0].total : 0;
+
             const rowRes = await sql.query(`SELECT * FROM public."${physicalTableName}" LIMIT 100`, []);
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             const rows = (rowRes as any).rows ?? rowRes;
             if (Array.isArray(rows) && rows.length > 0) {
-              dbRowsSummary += `\nTable "${pt.logical_name || physicalTableName}":\n${JSON.stringify(rows)}\n`;
+              dbRowsSummary += `\nTable "${pt.logical_name || physicalTableName}" (Exact Total Rows: ${exactTotal}):\n${JSON.stringify(rows)}\n`;
             }
           } catch (e) {
-            console.warn(`[API/CHAT] Failed to fetch rows for table ${physicalTableName}:`, e);
+            console.warn(`[API/CHAT] Failed to fetch rows/count for table ${physicalTableName}:`, e);
           }
         }
       }
       if (dbRowsSummary) {
         promptTextToCombine = (promptTextToCombine ? promptTextToCombine + "\n\n" : "") +
-          `\n\n### STORED NEON DATABASE ROWS FOR THIS PROMPT (USE THIS DATA DIRECTLY):\n${dbRowsSummary}\n\n*Note: You DO have access to the user's stored Neon database rows provided above—use them directly to answer questions or call ` + "`render_chart`" + `.*`;
+          `\n\n### STORED NEON DATABASE ROWS FOR THIS PROMPT (USE THIS DATA DIRECTLY):\n${dbRowsSummary}\n\nCRITICAL (@prompt MODE): Do NOT restrict your answer to the single album discussed earlier in this chat thread. You MUST query/use the Neon database tables listed above across ALL stored albums for this prompt. When sorting or ranking across all rows (like "top 10"), call query_prompt_tables or use the complete rows provided above.\n\n*Note: You DO have access to the user's stored Neon database rows provided above—use them directly to answer questions or call ` + "`render_chart`" + `.*`;
       }
     } catch (err) {
       console.warn('[API/CHAT] Failed to query prompt_tables for context injection:', err);
     }
   } else if (scopeMode === "all_db") {
     try {
-      const allPtRecords = await sql.query("SELECT pt.logical_name, pt.physical_table, sp.title AS prompt_title FROM prompt_tables pt JOIN saved_prompts sp ON pt.prompt_id = sp.id ORDER BY pt.id ASC LIMIT 10", []);
+      const allPtRecords = await sql.query(
+        `SELECT pt.logical_name, pt.physical_table, sp.title AS prompt_title 
+         FROM prompt_tables pt 
+         JOIN saved_prompts sp ON pt.prompt_id = sp.id 
+         WHERE sp.user_id = $1 OR sp.manager_user_id = $1 OR sp.is_shared = TRUE 
+         ORDER BY pt.id ASC LIMIT 30`,
+        [userId]
+      );
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const allPtRows = (allPtRecords as any).rows ?? allPtRecords;
       let allDbSummary = "";
+      const rowCountsSummaryList: Array<{ promptTitle: string; logicalName: string; physicalTable: string; total: number }> = [];
+
       for (const pt of Array.isArray(allPtRows) ? allPtRows : []) {
         const physicalTableName = pt.physical_table;
         if (physicalTableName) {
           try {
+            const countRes = await sql.query(`SELECT COUNT(*)::int AS total FROM public."${physicalTableName}"`, []);
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            const countRows = (countRes as any).rows ?? countRes;
+            const exactTotal = Array.isArray(countRows) && countRows[0] ? countRows[0].total : 0;
+            rowCountsSummaryList.push({
+              promptTitle: pt.prompt_title,
+              logicalName: pt.logical_name,
+              physicalTable: physicalTableName,
+              total: exactTotal,
+            });
+
             const rowRes = await sql.query(`SELECT * FROM public."${physicalTableName}" LIMIT 50`, []);
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             const rows = (rowRes as any).rows ?? rowRes;
             if (Array.isArray(rows) && rows.length > 0) {
-              allDbSummary += `\nPrompt "${pt.prompt_title}" - Table "${pt.logical_name}":\n${JSON.stringify(rows)}\n`;
+              allDbSummary += `\nPrompt "${pt.prompt_title}" - Table "${pt.logical_name}" (Exact Total Rows: ${exactTotal}):\n${JSON.stringify(rows)}\n`;
             }
           } catch (e) {
-            console.warn(`[API/CHAT] Failed to fetch rows for table ${physicalTableName}:`, e);
+            console.warn(`[API/CHAT] Failed to fetch rows/count for table ${physicalTableName}:`, e);
           }
         }
       }
-      if (allDbSummary) {
-        promptTextToCombine = `\n\n### ALL STORED NEON DATABASE ROWS (@db scope):\n${allDbSummary}\n\n*Note: You have access to all stored Neon database rows across all prompts above—use them directly to answer questions or call ` + "`render_chart`" + `.*`;
+
+      let rowCountsBlock = "";
+      if (rowCountsSummaryList.length > 0) {
+        rowCountsBlock = "\n### EXACT NEON TABLE ROW COUNTS\n" +
+          rowCountsSummaryList.map((r) => `- ${r.promptTitle} | ${r.logicalName} | ${r.physicalTable} | ${r.total} rows`).join("\n") +
+          "\n";
+      }
+
+      if (allDbSummary || rowCountsBlock) {
+        promptTextToCombine = `\n\n${rowCountsBlock}\n### ALL STORED NEON DATABASE ROWS (@db scope):\n${allDbSummary}\n\nCRITICAL: When reporting or charting row counts per table in \`@db\` mode, ALWAYS use the exact \`Exact Total Rows\` figures above—NEVER count the truncated preview rows.\n\n*Note: You have access to all stored Neon database rows across all prompts above—use them directly to answer questions or call \`render_chart\`.*`;
       }
     } catch (err) {
       console.warn('[API/CHAT] Failed to query all prompt_tables for @db context injection:', err);

@@ -722,8 +722,6 @@ export default function DashboardPage() {
       ? (userInput ? `[Using: ${selectedPrompt.title}]\n${userInput}` : `[Using: ${selectedPrompt.title}]`)
       : userInput;
 
-    const promptIdToSend = selectedPrompt?.id;
-
     if (currentThreadId && selectedPrompt) {
       setThreadPromptMap((prev) => ({ ...prev, [currentThreadId]: selectedPrompt }));
     }
@@ -738,6 +736,8 @@ export default function DashboardPage() {
     setMessages((prev) => [...prev, userMsg]);
     setIsLoading(true);
 
+      const currentActivePromptId = selectedPrompt?.id ?? threadPromptMap[currentThreadId]?.id ?? null;
+
     try {
       const res = await fetch("/api/chat", {
         method: "POST",
@@ -745,7 +745,8 @@ export default function DashboardPage() {
         body: JSON.stringify({
           messages: [...messages, userMsg].map((m) => ({ role: m.role, content: m.content })),
           threadId: currentThreadId,
-          ...(promptIdToSend ? { promptId: promptIdToSend } : {}),
+          promptId: currentActivePromptId,
+          activePromptId: currentActivePromptId,
         }),
       });
 
