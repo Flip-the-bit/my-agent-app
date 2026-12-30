@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { sql, ensureTables } from '@/lib/db';
 import { auth } from '@/lib/auth/server';
+import { tableHasUserIdInUniqueIndex } from '@/lib/db/table-scope';
 
 function isDatabaseOwner(userId: string): boolean {
   const ADMIN_USER_IDS = (process.env.ADMIN_USER_IDS || '').split(',').map((s) => s.trim()).filter(Boolean);
@@ -191,14 +192,20 @@ export async function GET(request: Request) {
       let rows: Record<string, unknown>[] = [];
       try {
         const isCustomTable = meta.physical_table.startsWith('custom_');
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const queryResult = await (sql as any).query(
-          isCustomTable
-            ? `SELECT * FROM public."${meta.physical_table}" WHERE user_id = $1 ORDER BY id ASC`
-            : `SELECT * FROM public."${meta.physical_table}" ORDER BY id ASC`,
-          isCustomTable ? [userId] : []
-        );
-        rows = Array.isArray(queryResult) ? queryResult : (queryResult?.rows ?? []);
+        const filterByUser = await tableHasUserIdInUniqueIndex(meta.physical_table);
+        let queryResult;
+        if (isCustomTable || filterByUser) {
+          queryResult = await sql.query(
+            `SELECT * FROM public."${meta.physical_table}" WHERE user_id = $1 ORDER BY id ASC`,
+            [userId]
+          );
+        } else {
+          queryResult = await sql.query(
+            `SELECT * FROM public."${meta.physical_table}" ORDER BY id ASC`,
+            []
+          );
+        }
+        rows = Array.isArray(queryResult) ? queryResult : ((queryResult as { rows?: Record<string, unknown>[] }).rows ?? []);
       } catch {
         // Table might not issue query successfully
         rows = [];

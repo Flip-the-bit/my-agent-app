@@ -7,6 +7,8 @@ import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { z } from 'zod';
 import { mapTool } from '@/lib/tools/map-tool';
 import { chartTool } from '@/lib/tools/chart-tool';
+import { createQueryTool } from '@/lib/tools/query-tool';
+import { tableHasUserIdInUniqueIndex } from '@/lib/db/table-scope';
 
 
 if (!process.env.GEMINI_API_KEY && process.env.GEMINI_API) {
@@ -137,16 +139,39 @@ export async function POST(request: Request) {
         const physicalTableName = pt.physical_table;
         if (physicalTableName) {
           try {
-            const countRes = await sql.query(`SELECT COUNT(*)::int AS total FROM public."${physicalTableName}"`, []);
+            const filterByUser = await tableHasUserIdInUniqueIndex(physicalTableName);
+            let exactTotal = 0;
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            const countRows = (countRes as any).rows ?? countRes;
-            const exactTotal = Array.isArray(countRows) && countRows[0] ? countRows[0].total : 0;
+            let rows: any[] = [];
 
-            const rowRes = await sql.query(`SELECT * FROM public."${physicalTableName}" LIMIT 100`, []);
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            const rows = (rowRes as any).rows ?? rowRes;
-            if (Array.isArray(rows) && rows.length > 0) {
-              dbRowsSummary += `\nTable "${pt.logical_name || physicalTableName}" (Exact Total Rows: ${exactTotal}):\n${JSON.stringify(rows)}\n`;
+            if (filterByUser) {
+              if (userId) {
+                const countRes = await sql.query(`SELECT COUNT(*)::int AS total FROM public."${physicalTableName}" WHERE "user_id" = $1`, [userId]);
+                // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                const countRows = (countRes as any).rows ?? countRes;
+                exactTotal = Array.isArray(countRows) && countRows[0] ? countRows[0].total : 0;
+
+                const rowRes = await sql.query(`SELECT * FROM public."${physicalTableName}" WHERE "user_id" = $1 ORDER BY id DESC LIMIT 100`, [userId]);
+                // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                rows = (rowRes as any).rows ?? rowRes;
+                if (Array.isArray(rows) && rows.length > 0) {
+                  dbRowsSummary += `\nTable "${pt.logical_name || physicalTableName}" (Exact Total Rows: ${exactTotal}) (user-scoped by unique index):\n${JSON.stringify(rows)}\n`;
+                }
+              } else {
+                dbRowsSummary += `\nTable "${pt.logical_name || physicalTableName}" (Exact Total Rows: 0) (authentication required for user-scoped table):\n[]\n`;
+              }
+            } else {
+              const countRes = await sql.query(`SELECT COUNT(*)::int AS total FROM public."${physicalTableName}"`, []);
+              // eslint-disable-next-line @typescript-eslint/no-explicit-any
+              const countRows = (countRes as any).rows ?? countRes;
+              exactTotal = Array.isArray(countRows) && countRows[0] ? countRows[0].total : 0;
+
+              const rowRes = await sql.query(`SELECT * FROM public."${physicalTableName}" LIMIT 100`, []);
+              // eslint-disable-next-line @typescript-eslint/no-explicit-any
+              rows = (rowRes as any).rows ?? rowRes;
+              if (Array.isArray(rows) && rows.length > 0) {
+                dbRowsSummary += `\nTable "${pt.logical_name || physicalTableName}" (Exact Total Rows: ${exactTotal}) (shared across all users):\n${JSON.stringify(rows)}\n`;
+              }
             }
           } catch (e) {
             console.warn(`[API/CHAT] Failed to fetch rows/count for table ${physicalTableName}:`, e);
@@ -179,22 +204,56 @@ export async function POST(request: Request) {
         const physicalTableName = pt.physical_table;
         if (physicalTableName) {
           try {
-            const countRes = await sql.query(`SELECT COUNT(*)::int AS total FROM public."${physicalTableName}"`, []);
+            const filterByUser = await tableHasUserIdInUniqueIndex(physicalTableName);
+            let exactTotal = 0;
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            const countRows = (countRes as any).rows ?? countRes;
-            const exactTotal = Array.isArray(countRows) && countRows[0] ? countRows[0].total : 0;
-            rowCountsSummaryList.push({
-              promptTitle: pt.prompt_title,
-              logicalName: pt.logical_name,
-              physicalTable: physicalTableName,
-              total: exactTotal,
-            });
+            let rows: any[] = [];
 
-            const rowRes = await sql.query(`SELECT * FROM public."${physicalTableName}" LIMIT 50`, []);
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            const rows = (rowRes as any).rows ?? rowRes;
-            if (Array.isArray(rows) && rows.length > 0) {
-              allDbSummary += `\nPrompt "${pt.prompt_title}" - Table "${pt.logical_name}" (Exact Total Rows: ${exactTotal}):\n${JSON.stringify(rows)}\n`;
+            if (filterByUser) {
+              if (userId) {
+                const countRes = await sql.query(`SELECT COUNT(*)::int AS total FROM public."${physicalTableName}" WHERE "user_id" = $1`, [userId]);
+                // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                const countRows = (countRes as any).rows ?? countRes;
+                exactTotal = Array.isArray(countRows) && countRows[0] ? countRows[0].total : 0;
+                rowCountsSummaryList.push({
+                  promptTitle: pt.prompt_title,
+                  logicalName: pt.logical_name,
+                  physicalTable: physicalTableName,
+                  total: exactTotal,
+                });
+
+                const rowRes = await sql.query(`SELECT * FROM public."${physicalTableName}" WHERE "user_id" = $1 ORDER BY id DESC LIMIT 50`, [userId]);
+                // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                rows = (rowRes as any).rows ?? rowRes;
+                if (Array.isArray(rows) && rows.length > 0) {
+                  allDbSummary += `\nPrompt "${pt.prompt_title}" - Table "${pt.logical_name}" (Exact Total Rows: ${exactTotal}) (user-scoped by unique index):\n${JSON.stringify(rows)}\n`;
+                }
+              } else {
+                rowCountsSummaryList.push({
+                  promptTitle: pt.prompt_title,
+                  logicalName: pt.logical_name,
+                  physicalTable: physicalTableName,
+                  total: 0,
+                });
+              }
+            } else {
+              const countRes = await sql.query(`SELECT COUNT(*)::int AS total FROM public."${physicalTableName}"`, []);
+              // eslint-disable-next-line @typescript-eslint/no-explicit-any
+              const countRows = (countRes as any).rows ?? countRes;
+              exactTotal = Array.isArray(countRows) && countRows[0] ? countRows[0].total : 0;
+              rowCountsSummaryList.push({
+                promptTitle: pt.prompt_title,
+                logicalName: pt.logical_name,
+                physicalTable: physicalTableName,
+                total: exactTotal,
+              });
+
+              const rowRes = await sql.query(`SELECT * FROM public."${physicalTableName}" LIMIT 50`, []);
+              // eslint-disable-next-line @typescript-eslint/no-explicit-any
+              rows = (rowRes as any).rows ?? rowRes;
+              if (Array.isArray(rows) && rows.length > 0) {
+                allDbSummary += `\nPrompt "${pt.prompt_title}" - Table "${pt.logical_name}" (Exact Total Rows: ${exactTotal}) (shared across all users):\n${JSON.stringify(rows)}\n`;
+              }
             }
           } catch (e) {
             console.warn(`[API/CHAT] Failed to fetch rows/count for table ${physicalTableName}:`, e);
@@ -503,6 +562,7 @@ export async function POST(request: Request) {
     saveTableToNeon: saveTableToNeonTool,
     render_map: mapTool,
     render_chart: chartTool,
+    query_prompt_tables: createQueryTool(userId),
   };
 
 
