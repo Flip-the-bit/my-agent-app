@@ -156,7 +156,8 @@ export async function provisionPromptTables(promptId: number, promptText: string
         await sql.query(addColSql);
       }
 
-      await sql.query(`DROP INDEX IF EXISTS public."${physicalTable}_uidx"; DROP INDEX IF EXISTS public."${physicalTable}_sync_uidx";`);
+      await sql.query(`DROP INDEX IF EXISTS public."${physicalTable}_uidx"`);
+      await sql.query(`DROP INDEX IF EXISTS public."${physicalTable}_sync_uidx"`);
 
       const uniqueColsSql = safeUniqueCols.map((c) => `"${c}"`).join(", ");
       const uidxName = `${physicalTable}_uidx`.substring(0, 63);
@@ -205,103 +206,118 @@ export async function provisionPromptTables(promptId: number, promptText: string
 
 
 export async function GET() {
-  const { data: session } = await auth.getSession();
-  const user = session?.user;
-  if (!user?.id) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-
-  await ensureTables();
-  const userId = user.id;
-  const adminOwner = isDatabaseOwner(userId);
-
-  // Fetch prompts owned by user OR shared
-  const prompts = await sql`
-    SELECT id, user_id, manager_user_id, title, prompt_text, user_instruction, is_shared, created_at, updated_at 
-    FROM saved_prompts 
-    WHERE user_id = ${userId} OR manager_user_id = ${userId} OR is_shared = TRUE
-    ORDER BY updated_at DESC
-  `;
-
-  // Deduplicate prompts by id if any overlap
-  const seenIds = new Set<number>();
-  const uniquePrompts = [];
-  for (const row of prompts) {
-    if (!seenIds.has(row.id)) {
-      seenIds.add(row.id);
-      uniquePrompts.push(row);
+  try {
+    const { data: session } = await auth.getSession();
+    const user = session?.user;
+    if (!user?.id) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
-  }
 
-  // Fetch associated prompt_tables for all returned prompts
-  const promptIds = uniquePrompts.map((p) => p.id);
-  const promptTablesMap = new Map<number, Array<{ logical_name: string; physical_table: string; unique_keys: unknown; headers: unknown }>>();
-  if (promptIds.length > 0) {
-    const ptRows = await sql`
-      SELECT prompt_id, logical_name, physical_table, unique_keys, headers 
-      FROM prompt_tables 
-      WHERE prompt_id = ANY(${promptIds})
-    `;
-    for (const r of ptRows) {
-      const pid = Number(r.prompt_id);
-      if (!promptTablesMap.has(pid)) {
-        promptTablesMap.set(pid, []);
+    await ensureTables();
+    const userId = user.id;
+    const adminOwner = isDatabaseOwner(userId);
+
+    // Fetch prompts owned by user OR shared using sql.query with explicit parameters
+    const promptsRes = await sql.query(
+      `SELECT id, user_id, manager_user_id, title, prompt_text, user_instruction, is_shared, created_at, updated_at 
+       FROM saved_prompts 
+       WHERE user_id = $1 OR manager_user_id = $1 OR is_shared = TRUE 
+       ORDER BY updated_at DESC`,
+      [userId]
+    );
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const prompts = (promptsRes as any).rows ?? promptsRes;
+
+    // Deduplicate prompts by id if any overlap
+    const seenIds = new Set<number>();
+    const uniquePrompts = [];
+    for (const row of prompts) {
+      if (!seenIds.has(Number(row.id))) {
+        seenIds.add(Number(row.id));
+        uniquePrompts.push(row);
       }
-      promptTablesMap.get(pid)!.push({
-        logical_name: r.logical_name,
-        physical_table: r.physical_table,
-        unique_keys: r.unique_keys,
-        headers: r.headers,
-      });
     }
-  }
 
-  // Check if any prompt has prompt_text containing table definitions / NEON TABLE but 0 entries in prompt_tables, and provision them
-  for (const row of uniquePrompts) {
-    if (row.prompt_text && (/Table\s+\d+/i.test(row.prompt_text) || /NEON TABLE/i.test(row.prompt_text))) {
-      const existingTables = promptTablesMap.get(row.id) || [];
-      if (existingTables.length === 0) {
-        await provisionPromptTables(row.id, row.prompt_text);
-        // re-fetch for this prompt
-        const ptRows = await sql`
-          SELECT logical_name, physical_table, unique_keys, headers 
-          FROM prompt_tables 
-          WHERE prompt_id = ${row.id}
-        `;
-        if (ptRows.length > 0) {
-          promptTablesMap.set(
-            row.id,
-            ptRows.map((r) => ({
-              logical_name: String(r.logical_name),
-              physical_table: String(r.physical_table),
-              unique_keys: r.unique_keys,
-              headers: r.headers,
-            }))
+    // Fetch associated prompt_tables for all returned prompts
+    const promptIds = uniquePrompts.map((p) => Number(p.id));
+    const promptTablesMap = new Map<number, Array<{ logical_name: string; physical_table: string; unique_keys: unknown; headers: unknown }>>();
+    if (promptIds.length > 0) {
+      const ptRes = await sql.query(
+        `SELECT prompt_id, logical_name, physical_table, unique_keys, headers 
+         FROM prompt_tables 
+         WHERE prompt_id = ANY($1::int[])`,
+        [promptIds]
+      );
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const ptRows = (ptRes as any).rows ?? ptRes;
+      for (const r of ptRows) {
+        const pid = Number(r.prompt_id);
+        if (!promptTablesMap.has(pid)) {
+          promptTablesMap.set(pid, []);
+        }
+        promptTablesMap.get(pid)!.push({
+          logical_name: r.logical_name,
+          physical_table: r.physical_table,
+          unique_keys: r.unique_keys,
+          headers: r.headers,
+        });
+      }
+    }
+
+    // Check if any prompt has prompt_text containing table definitions / NEON TABLE but 0 entries in prompt_tables, and provision them
+    for (const row of uniquePrompts) {
+      if (row.prompt_text && (/Table\s+\d+/i.test(row.prompt_text) || /NEON TABLE/i.test(row.prompt_text))) {
+        const existingTables = promptTablesMap.get(Number(row.id)) || [];
+        if (existingTables.length === 0) {
+          await provisionPromptTables(Number(row.id), row.prompt_text);
+          // re-fetch for this prompt
+          const ptRes2 = await sql.query(
+            `SELECT logical_name, physical_table, unique_keys, headers 
+             FROM prompt_tables 
+             WHERE prompt_id = $1`,
+            [Number(row.id)]
           );
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const ptRows2 = (ptRes2 as any).rows ?? ptRes2;
+          if (ptRows2.length > 0) {
+            promptTablesMap.set(
+              Number(row.id),
+              // eslint-disable-next-line @typescript-eslint/no-explicit-any
+              ptRows2.map((r: any) => ({
+                logical_name: String(r.logical_name),
+                physical_table: String(r.physical_table),
+                unique_keys: r.unique_keys,
+                headers: r.headers,
+              }))
+            );
+          }
         }
       }
     }
+
+    const mapped = uniquePrompts.map((row) => {
+      const managerId = row.manager_user_id || row.user_id;
+      const canManage = managerId === userId || adminOwner;
+      return {
+        id: Number(row.id),
+        user_id: row.user_id,
+        manager_user_id: managerId,
+        title: row.title,
+        user_instruction: row.user_instruction || "",
+        prompt_text: canManage ? row.prompt_text : null,
+        is_shared: Boolean(row.is_shared),
+        canManage,
+        associatedTables: promptTablesMap.get(Number(row.id)) || [],
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+      };
+    });
+
+    return NextResponse.json({ prompts: mapped });
+  } catch (err) {
+    console.error("[GET /api/prompts]", err);
+    return NextResponse.json({ error: err instanceof Error ? err.message : String(err) }, { status: 500 });
   }
-
-  const mapped = uniquePrompts.map((row) => {
-    const managerId = row.manager_user_id || row.user_id;
-    const canManage = managerId === userId || adminOwner;
-    return {
-      id: row.id,
-      user_id: row.user_id,
-      manager_user_id: managerId,
-      title: row.title,
-      user_instruction: row.user_instruction || "",
-      prompt_text: canManage ? row.prompt_text : null,
-      is_shared: Boolean(row.is_shared),
-      canManage,
-      associatedTables: promptTablesMap.get(row.id) || [],
-      created_at: row.created_at,
-      updated_at: row.updated_at,
-    };
-  });
-
-  return NextResponse.json({ prompts: mapped });
 }
 
 export async function POST(request: Request) {
