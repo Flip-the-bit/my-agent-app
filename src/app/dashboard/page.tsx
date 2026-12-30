@@ -62,6 +62,10 @@ export default function DashboardPage() {
 
   const [prompts, setPrompts] = useState<Array<{ id: number; title: string; prompt_text: string | null; user_instruction: string; created_at: string; updated_at: string; canManage: boolean; is_shared: boolean; manager_user_id: string; associatedTables?: Array<{ logical_name: string; physical_table: string; unique_keys: unknown; headers: unknown }> }>>([]);
   const [isPromptLibraryOpen, setIsPromptLibraryOpen] = useState(false);
+
+  const dynamicPlaceholder = selectedPrompt
+    ? `Ask ${selectedPrompt.title} (or query/chart its stored data)...`
+    : "Ask a question, generate a map, or plot a chart...";
   const [isSavedTablesOpen, setIsSavedTablesOpen] = useState(false);
   const [selectedPromptTablesTarget, setSelectedPromptTablesTarget] = useState<{ promptId: number; promptTitle: string } | null>(null);
   const [savedTables, setSavedTables] = useState<Array<{ prompt_id?: number; prompt_title: string; logical_name: string; physical_table: string; headers: string[]; unique_keys: string[]; columns: string[]; rows: Record<string, unknown>[]; canManage?: boolean }>>([]);
@@ -1384,30 +1388,11 @@ export default function DashboardPage() {
 
         <div className="p-4 md:p-6 border-t border-slate-800 bg-slate-900/40 backdrop-blur">
           <form onSubmit={handleSubmit} className="flex flex-col gap-2 max-w-4xl mx-auto">
-            {selectedPrompt && (
-              <div className="flex flex-col gap-1">
-                <div className="flex items-center">
-                  <span 
-                    className="inline-flex items-center gap-1.5 rounded-full bg-indigo-600/20 border border-indigo-500/30 px-3 py-1 text-xs font-medium text-indigo-300 shadow-sm truncate max-w-full"
-                    title={`@prompt · ${selectedPrompt.title}`}
-                  >
-                    <BookOpen className="h-3 w-3 text-indigo-400 shrink-0" />
-                    <span className="truncate">@prompt · {selectedPrompt.title}</span>
-                    <button
-                      type="button"
-                      onClick={handleClearPrompt}
-                      className="ml-1 text-slate-400 hover:text-white rounded-full p-0.5 hover:bg-slate-800 transition-colors shrink-0"
-                      title="Clear prompt"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </span>
-                </div>
-                {selectedPrompt.userInstruction && (
-                  <p className="text-xs text-slate-400 italic px-1">
-                    💡 Hint: {selectedPrompt.userInstruction}
-                  </p>
-                )}
+            {selectedPrompt && selectedPrompt.userInstruction && (
+              <div className="flex flex-col gap-1 mb-1">
+                <p className="text-xs text-slate-400 italic px-1">
+                  💡 Hint: {selectedPrompt.userInstruction}
+                </p>
               </div>
             )}
             <div className="flex items-center gap-3">
@@ -1428,7 +1413,7 @@ export default function DashboardPage() {
                 type="text"
                 value={input}
                 onChange={handleInputChange}
-                placeholder="Type your message or include a public URL..."
+                placeholder={dynamicPlaceholder}
                 className="flex-1 rounded-2xl bg-slate-900 border border-slate-800 px-5 py-3.5 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 shadow-inner"
               />
               <button

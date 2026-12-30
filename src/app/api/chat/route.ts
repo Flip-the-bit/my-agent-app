@@ -56,33 +56,29 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Invalid request payload' }, { status: 400 });
   }
 
-  console.log('[API/CHAT] scopeMode, activePromptId:', { promptId, activePromptId });
+  console.log('[API/CHAT] activePromptId:', activePromptId);
 
   const latestMessageContent = messages[messages.length - 1]?.content || "";
 
   // Scope Resolution Rules:
-  // - /@prompt\b/i -> scopeMode = "prompt_db" (if active promptId; otherwise fallback to "chat_only")
-  // - /@db\b/i -> scopeMode = "all_db"
-  // - /@chat\b/i -> scopeMode = "chat_only"
-  // - No tag (auto): Default to "chat_only" UNLESS user message explicitly mentions database/stored scope keywords
-  //   AND a stored promptId is active -> resolve to "prompt_db".
-  
-  let scopeMode: "chat_only" | "prompt_db" | "all_db" = "chat_only";
+  // - If user explicitly prefixes @chat -> chat_only mode (highest priority).
+  // - If !activePromptId: Always run in chat_only mode (never query Neon prompt tables).
+  // - If activePromptId IS active:
+  //   - If user types @prompt OR asks to chart, plot, count, rank, or query stored/saved data -> prompt_db mode.
+  //   - Otherwise -> chat_only mode.
+  let scopeMode: "chat_only" | "prompt_db" = "chat_only";
 
-  if (/@db\b/i.test(latestMessageContent)) {
-    scopeMode = "all_db";
-  } else if (/@prompt\b/i.test(latestMessageContent)) {
-    scopeMode = activePromptId ? "prompt_db" : "chat_only";
-  } else if (/@chat\b/i.test(latestMessageContent)) {
+  if (/@chat\b/i.test(latestMessageContent)) {
     scopeMode = "chat_only";
+  } else if (!activePromptId) {
+    scopeMode = "chat_only";
+  } else if (
+    /@prompt\b/i.test(latestMessageContent) ||
+    /(@prompt\b|\bdatabase\b|\bstored\b|\bsaved\b|\btable\b|\brows\b|\ball albums\b|\ball tracks\b|\btop \d+\b|\baverage\b|\bcount\b)/i.test(latestMessageContent)
+  ) {
+    scopeMode = "prompt_db";
   } else {
-    // auto scope
-    const hasDbKeywords = /(\bdatabase\b|\bstored\b|\bneon\b|\ball albums\b|\ball tracks\b|\ball rows\b|\bsaved tables?\b)/i.test(latestMessageContent);
-    if (hasDbKeywords && activePromptId) {
-      scopeMode = "prompt_db";
-    } else {
-      scopeMode = "chat_only";
-    }
+    scopeMode = "chat_only";
   }
 
   console.log('[API/CHAT] scopeMode:', scopeMode, 'activePromptId:', activePromptId);
@@ -184,95 +180,6 @@ export async function POST(request: Request) {
       }
     } catch (err) {
       console.warn('[API/CHAT] Failed to query prompt_tables for context injection:', err);
-    }
-  } else if (scopeMode === "all_db") {
-    try {
-      const allPtRecords = await sql.query(
-        `SELECT pt.logical_name, pt.physical_table, sp.title AS prompt_title 
-         FROM prompt_tables pt 
-         JOIN saved_prompts sp ON pt.prompt_id = sp.id 
-         WHERE sp.user_id = $1 OR sp.manager_user_id = $1 OR sp.is_shared = TRUE 
-         ORDER BY pt.id ASC LIMIT 30`,
-        [userId]
-      );
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const allPtRows = (allPtRecords as any).rows ?? allPtRecords;
-      let allDbSummary = "";
-      const rowCountsSummaryList: Array<{ promptTitle: string; logicalName: string; physicalTable: string; total: number }> = [];
-
-      for (const pt of Array.isArray(allPtRows) ? allPtRows : []) {
-        const physicalTableName = pt.physical_table;
-        if (physicalTableName) {
-          try {
-            const filterByUser = await tableHasUserIdInUniqueIndex(physicalTableName);
-            let exactTotal = 0;
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            let rows: any[] = [];
-
-            if (filterByUser) {
-              if (userId) {
-                const countRes = await sql.query(`SELECT COUNT(*)::int AS total FROM public."${physicalTableName}" WHERE "user_id" = $1`, [userId]);
-                // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                const countRows = (countRes as any).rows ?? countRes;
-                exactTotal = Array.isArray(countRows) && countRows[0] ? countRows[0].total : 0;
-                rowCountsSummaryList.push({
-                  promptTitle: pt.prompt_title,
-                  logicalName: pt.logical_name,
-                  physicalTable: physicalTableName,
-                  total: exactTotal,
-                });
-
-                const rowRes = await sql.query(`SELECT * FROM public."${physicalTableName}" WHERE "user_id" = $1 ORDER BY id DESC LIMIT 50`, [userId]);
-                // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                rows = (rowRes as any).rows ?? rowRes;
-                if (Array.isArray(rows) && rows.length > 0) {
-                  allDbSummary += `\nPrompt "${pt.prompt_title}" - Table "${pt.logical_name}" (Exact Total Rows: ${exactTotal}) (user-scoped by unique index):\n${JSON.stringify(rows)}\n`;
-                }
-              } else {
-                rowCountsSummaryList.push({
-                  promptTitle: pt.prompt_title,
-                  logicalName: pt.logical_name,
-                  physicalTable: physicalTableName,
-                  total: 0,
-                });
-              }
-            } else {
-              const countRes = await sql.query(`SELECT COUNT(*)::int AS total FROM public."${physicalTableName}"`, []);
-              // eslint-disable-next-line @typescript-eslint/no-explicit-any
-              const countRows = (countRes as any).rows ?? countRes;
-              exactTotal = Array.isArray(countRows) && countRows[0] ? countRows[0].total : 0;
-              rowCountsSummaryList.push({
-                promptTitle: pt.prompt_title,
-                logicalName: pt.logical_name,
-                physicalTable: physicalTableName,
-                total: exactTotal,
-              });
-
-              const rowRes = await sql.query(`SELECT * FROM public."${physicalTableName}" LIMIT 50`, []);
-              // eslint-disable-next-line @typescript-eslint/no-explicit-any
-              rows = (rowRes as any).rows ?? rowRes;
-              if (Array.isArray(rows) && rows.length > 0) {
-                allDbSummary += `\nPrompt "${pt.prompt_title}" - Table "${pt.logical_name}" (Exact Total Rows: ${exactTotal}) (shared across all users):\n${JSON.stringify(rows)}\n`;
-              }
-            }
-          } catch (e) {
-            console.warn(`[API/CHAT] Failed to fetch rows/count for table ${physicalTableName}:`, e);
-          }
-        }
-      }
-
-      let rowCountsBlock = "";
-      if (rowCountsSummaryList.length > 0) {
-        rowCountsBlock = "\n### EXACT NEON TABLE ROW COUNTS\n" +
-          rowCountsSummaryList.map((r) => `- ${r.promptTitle} | ${r.logicalName} | ${r.physicalTable} | ${r.total} rows`).join("\n") +
-          "\n";
-      }
-
-      if (allDbSummary || rowCountsBlock) {
-        promptTextToCombine = `\n\n${rowCountsBlock}\n### ALL STORED NEON DATABASE ROWS (@db scope):\n${allDbSummary}\n\nCRITICAL: When reporting or charting row counts per table in \`@db\` mode, ALWAYS use the exact \`Exact Total Rows\` figures above—NEVER count the truncated preview rows.\n\n*Note: You have access to all stored Neon database rows across all prompts above—use them directly to answer questions or call \`render_chart\`.*`;
-      }
-    } catch (err) {
-      console.warn('[API/CHAT] Failed to query all prompt_tables for @db context injection:', err);
     }
   } else if (scopeMode === "chat_only" && promptTablesInfo.length > 0 && /chart|graph|plot|trend|visual|compare|comparison|visualize/i.test(latestMessageContent)) {
     for (const pt of promptTablesInfo) {
@@ -557,12 +464,18 @@ export async function POST(request: Request) {
   });
 
 
-  const toolsConfig = {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const toolsConfig: Record<string, any> = scopeMode === "prompt_db" ? {
     fetchUrl: fetchUrlTool,
     saveTableToNeon: saveTableToNeonTool,
     render_map: mapTool,
     render_chart: chartTool,
     query_prompt_tables: createQueryTool(userId),
+  } : {
+    fetchUrl: fetchUrlTool,
+    saveTableToNeon: saveTableToNeonTool,
+    render_map: mapTool,
+    render_chart: chartTool,
   };
 
 
@@ -578,6 +491,10 @@ export async function POST(request: Request) {
       )
       .join('\n\n');
     systemPrompt += `\n\nRegistered Neon Tables available for this prompt:\n${tableSpecsText}\n\nWhen saving data, call saveTableToNeonTool once per row or item, specifying the tableName and data mapping column keys to values.\n\nIMPORTANT: You must output ALL ${promptTablesInfo.length} requested Markdown tables completely in this single response. Keep narrative text cells concise (under 15 words per cell) so every table finishes cleanly without truncation.`;
+  }
+
+  if (scopeMode === "chat_only") {
+    systemPrompt += `\n\nSCOPE: CURRENT CHAT THREAD ONLY (@chat). Do NOT access or reference external database records. Count, analyze, or chart ONLY the items explicitly evaluated or present in the messages of this current conversation thread.`;
   }
 
   const aiMessages = messages.map((m: { role: string; content: string }, index: number) => {
