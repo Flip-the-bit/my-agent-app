@@ -18,6 +18,7 @@ if (!process.env.GEMINI_API_KEY && process.env.GEMINI_API) {
 const google = createGoogleGenerativeAI({
   apiKey: process.env.GEMINI_API_KEY || process.env.GEMINI_API,
 });
+const modelId = process.env.GEMINI_MODEL || "gemini-3.8-flash";
 
 const pool = new Pool({ connectionString: process.env.DATABASE_URL });
 
@@ -86,6 +87,7 @@ export async function POST(request: Request) {
   const effectivePromptId = activePromptId ?? promptId;
 
   let promptTextToCombine: string | null = null;
+  let activePromptContent: string | null = null;
   let promptTablesInfo: Array<{ logical_name: string; physical_table: string; unique_keys: string[]; headers: string[] }> = [];
   let registeredPromptTables: Array<{ id: number; physical_table: string; unique_keys: string[]; headers: string[] }> = [];
   
@@ -98,6 +100,7 @@ export async function POST(request: Request) {
       const managerId = p.manager_user_id || p.user_id;
       const allowed = managerId === userId || Boolean(p.is_shared) || adminOwner;
       if (allowed) {
+        activePromptContent = p.prompt_text || null;
         if (scopeMode === "prompt_db") {
           promptTextToCombine = p.prompt_text || null;
         }
@@ -232,7 +235,7 @@ export async function POST(request: Request) {
       let newTitle = typeof userPrompt === 'string' ? userPrompt.slice(0, 40) : 'New Conversation';
       try {
         const { text: generatedText } = await generateText({
-          model: google('gemini-3.5-flash-lite'),
+          model: google(modelId),
           prompt: `Generate a concise 3-to-5 word title (no quotes, no punctuation, no intro) summarizing this user prompt: "${userPrompt}"`,
         });
         if (generatedText && generatedText.trim()) {
@@ -464,24 +467,39 @@ export async function POST(request: Request) {
   });
 
 
+  const isMapRequest = /map|location|route|border/i.test(latestMessageContent);
+  const isChartRequest = /chart|graph|plot|trend|visual|compare|comparison|visualize/i.test(latestMessageContent);
+  const isPromptQueryRequest = /@prompt\b/i.test(latestMessageContent);
+
+  // Disable map/chart/query tools during standard stored-prompt evaluations:
+  // When activePrompt defines NEON TABLE DEFINITIONS and the user message does NOT ask for a map, chart, or @prompt database query,
+  // pass tools: undefined to streamText so gemini-3.5-flash-lite focuses 100% on following the stored prompt's exact table formatting and example rows.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const toolsConfig: Record<string, any> = scopeMode === "prompt_db" ? {
-    fetchUrl: fetchUrlTool,
-    saveTableToNeon: saveTableToNeonTool,
-    render_map: mapTool,
-    render_chart: chartTool,
-    query_prompt_tables: createQueryTool(userId),
-  } : {
-    fetchUrl: fetchUrlTool,
-    saveTableToNeon: saveTableToNeonTool,
-    render_map: mapTool,
-    render_chart: chartTool,
-  };
+  let toolsToUse: Record<string, any> | undefined = undefined;
+
+  if (promptTablesInfo.length > 0 && !isMapRequest && !isChartRequest && !isPromptQueryRequest) {
+    toolsToUse = undefined;
+  } else {
+    toolsToUse = scopeMode === "prompt_db" ? {
+      fetchUrl: fetchUrlTool,
+      saveTableToNeon: saveTableToNeonTool,
+      render_map: mapTool,
+      render_chart: chartTool,
+      query_prompt_tables: createQueryTool(userId),
+    } : {
+      fetchUrl: fetchUrlTool,
+      saveTableToNeon: saveTableToNeonTool,
+      render_map: mapTool,
+      render_chart: chartTool,
+    };
+  }
 
 
 
 
-  let systemPrompt = 'You are a helpful AI assistant with live Google Search access enabled for real-time news, weather, and current information. Never claim that you lack internet or live news access. When generating large tables or detailed lists, always provide complete, unabridged rows and details rather than truncating early. When you use the fetchUrl tool to retrieve content from a URL, always synthesize the information and write a clear, thorough, and helpful final text answer to the user. \n\nTOOL SELECTION RULES:\n- Only call render_map when the user explicitly asks for a geographic map, locations, borders, or routes.\n- Only call render_chart when the user explicitly asks for a chart, bar/line/area/pie/radar graph, plot, or numerical data comparison.\n- NEVER call render_map merely because a country or city name appears in a statistical/chart question.\n\nIf saveTableToNeonTool is used, keep tool arguments clean without redundant whitespace.';
+  let systemPrompt = activePromptContent 
+    ? `${activePromptContent}\n\nYou are a helpful AI assistant with live Google Search access enabled for real-time news, weather, and current information. Never claim that you lack internet or live news access. When generating large tables or detailed lists, always provide complete, unabridged rows and details rather than truncating early. When you use the fetchUrl tool to retrieve content from a URL, always synthesize the information and write a clear, thorough, and helpful final text answer to the user. \n\nTOOL SELECTION RULES:\n- Only call render_map when the user explicitly asks for a geographic map, locations, borders, or routes.\n- Only call render_chart when the user explicitly asks for a chart, bar/line/area/pie/radar graph, plot, or numerical data comparison.\n- NEVER call render_map merely because a country or city name appears in a statistical/chart question.\n\nIf saveTableToNeonTool is used, keep tool arguments clean without redundant whitespace.`
+    : 'You are a helpful AI assistant with live Google Search access enabled for real-time news, weather, and current information. Never claim that you lack internet or live news access. When generating large tables or detailed lists, always provide complete, unabridged rows and details rather than truncating early. When you use the fetchUrl tool to retrieve content from a URL, always synthesize the information and write a clear, thorough, and helpful final text answer to the user. \n\nTOOL SELECTION RULES:\n- Only call render_map when the user explicitly asks for a geographic map, locations, borders, or routes.\n- Only call render_chart when the user explicitly asks for a chart, bar/line/area/pie/radar graph, plot, or numerical data comparison.\n- NEVER call render_map merely because a country or city name appears in a statistical/chart question.\n\nIf saveTableToNeonTool is used, keep tool arguments clean without redundant whitespace.';
 
   if (promptTablesInfo.length > 0) {
     const tableSpecsText = promptTablesInfo
@@ -516,13 +534,13 @@ export async function POST(request: Request) {
   });
 
   try {
-    console.log('[API/CHAT] Calling streamText with gemini-3.5-flash-lite. Key present:', !!process.env.GEMINI_API_KEY);
+    console.log(`[API/CHAT] Calling streamText with ${modelId}. Key present:`, !!process.env.GEMINI_API_KEY);
     const result = await streamText({
-      model: google('gemini-3.5-flash-lite'),
+      model: google(modelId),
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       messages: aiMessages as any,
       system: systemPrompt,
-      tools: toolsConfig,
+      tools: toolsToUse,
 
       maxOutputTokens: 16384,
       stopWhen: stepCountIs(3),
@@ -844,6 +862,7 @@ export async function POST(request: Request) {
 
     console.log('[API/CHAT] Returning UI message stream response');
     const responseStream = result.toUIMessageStreamResponse();
+    responseStream.headers.set('X-Agent-Model', modelId);
     return responseStream;
   } catch (err: unknown) {
     const errorMessage = err instanceof Error ? err.message : String(err);

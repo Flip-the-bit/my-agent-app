@@ -37,7 +37,7 @@ interface Thread {
   created_at: string;
 }
 
-const rawModelId = process.env.NEXT_PUBLIC_GEMINI_MODEL ?? "gemini-3.5-flash-lite";
+const rawModelId = process.env.NEXT_PUBLIC_GEMINI_MODEL ?? "gemini-3.8-flash";
 const formatModelDisplayName = (modelId: string) => {
   if (!modelId) return "Gemini Assistant";
   return modelId
