@@ -37,7 +37,7 @@ interface Thread {
   created_at: string;
 }
 
-const rawModelId = process.env.NEXT_PUBLIC_GEMINI_MODEL ?? "gemini-3.8-flash";
+const rawModelId = process.env.NEXT_PUBLIC_GEMINI_MODEL ?? "gemini-3.5-flash-lite";
 const formatModelDisplayName = (modelId: string) => {
   if (!modelId) return "Gemini Assistant";
   return modelId
@@ -45,7 +45,6 @@ const formatModelDisplayName = (modelId: string) => {
     .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
     .join(" ");
 };
-const modelDisplayName = formatModelDisplayName(rawModelId);
 export default function DashboardPage() {
   const { data: session, isPending } = authClient.useSession();
   const [threads, setThreads] = useState<Thread[]>([]);
@@ -57,10 +56,28 @@ export default function DashboardPage() {
 
   const [messages, setMessages] = useState<Array<{ id: string; role: string; content: string; parts?: Array<{ type: string; text?: string; toolName?: string; output?: unknown; input?: unknown; toolInvocation?: { toolName?: string; result?: unknown; args?: unknown; output?: unknown; input?: unknown }; [key: string]: unknown }>; toolInvocations?: Array<{ toolCallId: string; toolName: string; state: string; result?: Record<string, unknown> }> }>>([]);
   const [input, setInput] = useState("");
+  const inputRef = useRef<HTMLInputElement>(null);
   const [selectedPrompt, setSelectedPrompt] = useState<{ id: number; title: string; userInstruction?: string } | null>(null);
   const [isLoading, setIsLoading] = useState(false);
 
   const [prompts, setPrompts] = useState<Array<{ id: number; title: string; prompt_text: string | null; user_instruction: string; created_at: string; updated_at: string; canManage: boolean; is_shared: boolean; manager_user_id: string; associatedTables?: Array<{ logical_name: string; physical_table: string; unique_keys: unknown; headers: unknown }> }>>([]);
+  const [currentAgentModel, setCurrentAgentModel] = useState<string | null>(null);
+
+  const effectiveModelId = (() => {
+    if (currentAgentModel) return currentAgentModel;
+    if (selectedPrompt && prompts.length > 0) {
+      const found = prompts.find((p) => p.id === selectedPrompt.id);
+      if (found && found.prompt_text) {
+        const mMatch = found.prompt_text.match(/^\s*MODEL\s*:\s*(gemini-[a-z0-9.-]+)\s*$/im);
+        if (mMatch) {
+          return mMatch[1].toLowerCase();
+        }
+      }
+    }
+    return rawModelId;
+  })();
+
+  const modelDisplayName = formatModelDisplayName(effectiveModelId);
   const [isPromptLibraryOpen, setIsPromptLibraryOpen] = useState(false);
 
   const dynamicPlaceholder = selectedPrompt
@@ -578,29 +595,12 @@ export default function DashboardPage() {
     }
   }, [session, isPending]);
 
-  const createNewThread = async () => {
-    try {
-      const res = await fetch("/api/threads", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          title: "New Conversation",
-          ...(selectedPrompt ? { promptId: selectedPrompt.id } : {}),
-        }),
-      });
-      if (res.ok) {
-        const newThread = await res.json();
-        setThreads((prev) => [newThread, ...prev]);
-        setCurrentThreadId(newThread.id);
-        if (selectedPrompt) {
-          setThreadPromptMap((prev) => ({ ...prev, [newThread.id]: selectedPrompt }));
-        }
-        setMessages([]);
-        fetchUsage();
-      }
-    } catch (err) {
-      console.error("Failed to create thread", err);
-    }
+  const createNewThread = () => {
+    setCurrentThreadId(null);
+    setMessages([]);
+    setSelectedPrompt(null);
+    setInput("");
+    inputRef.current?.focus();
   };
 
   const fetchThreads = async () => {
@@ -683,22 +683,10 @@ export default function DashboardPage() {
                 if (active) setMessages(msgData.messages || []);
               })
               .catch((e) => console.error("Failed to load messages", e));
-          } else if (ths.length === 0 && !currentThreadId) {
-            fetch("/api/threads", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ title: "New Conversation" }),
-            })
-              .then((r) => (r.ok ? r.json() : null))
-              .then((newT) => {
-                if (newT && active) {
-                  setThreads((prev) => [newT, ...prev]);
-                  setCurrentThreadId(newT.id);
-                  setMessages([]);
-                  fetchUsage();
-                }
-              })
-              .catch((e) => console.error("Failed to create thread", e));
+          } else if (ths.length === 0) {
+            setCurrentThreadId(null);
+            setMessages([]);
+            inputRef.current?.focus();
           }
         })
         .catch((err) => console.error("Failed to load threads", err))
@@ -713,6 +701,12 @@ export default function DashboardPage() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session]);
 
+  useEffect(() => {
+    if (currentThreadId === null) {
+      inputRef.current?.focus();
+    }
+  }, [currentThreadId]);
+
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     setInput(e.target.value);
   };
@@ -720,14 +714,42 @@ export default function DashboardPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const userInput = input.trim();
-    if ((!userInput && !selectedPrompt) || isLoading || !currentThreadId) return;
+    if ((!userInput && !selectedPrompt) || isLoading) return;
+
+    let activeThreadId = currentThreadId;
+    if (!activeThreadId) {
+      try {
+        const titleSource = userInput || selectedPrompt?.title || "New Conversation";
+        const threadRes = await fetch("/api/threads", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title: titleSource.slice(0, 30),
+            ...(selectedPrompt ? { promptId: selectedPrompt.id } : {}),
+          }),
+        });
+        if (threadRes.ok) {
+          const newThread = await threadRes.json();
+          activeThreadId = newThread.id;
+          setCurrentThreadId(newThread.id);
+          setThreads((prev) => [newThread, ...prev]);
+          if (selectedPrompt) {
+            setThreadPromptMap((prev) => ({ ...prev, [newThread.id]: selectedPrompt }));
+          }
+          fetchUsage();
+        }
+      } catch (err) {
+        console.error("Failed to create thread on first message", err);
+      }
+    }
+    if (!activeThreadId) return;
 
     const userContent = selectedPrompt
       ? (userInput ? `[Using: ${selectedPrompt.title}]\n${userInput}` : `[Using: ${selectedPrompt.title}]`)
       : userInput;
 
-    if (currentThreadId && selectedPrompt) {
-      setThreadPromptMap((prev) => ({ ...prev, [currentThreadId]: selectedPrompt }));
+    if (activeThreadId && selectedPrompt) {
+      setThreadPromptMap((prev) => ({ ...prev, [activeThreadId]: selectedPrompt }));
     }
 
     setInput("");
@@ -740,7 +762,12 @@ export default function DashboardPage() {
     setMessages((prev) => [...prev, userMsg]);
     setIsLoading(true);
 
-      const currentActivePromptId = selectedPrompt?.id ?? threadPromptMap[currentThreadId]?.id ?? null;
+      const currentActivePromptId = selectedPrompt?.id ?? threadPromptMap[activeThreadId]?.id ?? null;
+
+    let scoredTimeout = false;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => { scoredTimeout = true; controller.abort("Request timed out after 8 minutes"); }, 480_000);
+    let clearedTimeout = false;
 
     try {
       const res = await fetch("/api/chat", {
@@ -748,15 +775,25 @@ export default function DashboardPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           messages: [...messages, userMsg].map((m) => ({ role: m.role, content: m.content })),
-          threadId: currentThreadId,
+          threadId: activeThreadId,
           promptId: currentActivePromptId,
           activePromptId: currentActivePromptId,
         }),
+        signal: controller.signal,
       });
+      const agentModelHeader = res.headers.get('X-Agent-Model');
+      if (agentModelHeader) {
+        setCurrentAgentModel(agentModelHeader);
+      }
+
 
       if (!res.ok) {
+        if (!clearedTimeout) {
+          clearTimeout(timeoutId);
+          clearedTimeout = true;
+        }
         const errData = await res.json().catch(() => ({}));
-        throw new Error((errData as { error?: string }).error || "Failed to generate response");
+        throw new Error((errData as { error?: string }).error || `Request failed with status ${res.status}`);
       }
 
       const reader = res.body?.getReader();
@@ -780,6 +817,7 @@ export default function DashboardPage() {
 
       let buffer = "";
       const toolNamesById = new Map<string, string>();
+      let hasReceivedTextDelta = false;
       if (reader) {
         while (true) {
           const { done, value } = await reader.read();
@@ -797,17 +835,60 @@ export default function DashboardPage() {
               const jsonStr = trimmed.slice(6);
               try {
                 const event = JSON.parse(jsonStr);
-                  if (event.type === "text-delta" && typeof event.delta === "string") {
-                    assistantMsg.content += event.delta;
-                    const textPart = assistantMsg.parts?.find((p) => p.type === "text");
+                  if (event.type === "error" && typeof event.errorText === "string") {
+                    hasReceivedTextDelta = true;
+                    const errorText = event.errorText;
+                    assistantMsg.content += errorText;
+                    const textPart = assistantMsg.parts?.find((p) => p.type === "text" || p.type === "reasoning");
                     if (textPart) {
-                      textPart.text = (textPart.text || "") + event.delta;
+                      textPart.type = "text";
+                      textPart.text = errorText;
                     } else {
-                      assistantMsg.parts = [...(assistantMsg.parts || []), { type: "text", text: event.delta }];
+                      assistantMsg.parts = [...(assistantMsg.parts || []), { type: "text", text: errorText }];
+                    }
+                  } else if (event.type === "reasoning-start" || event.type === "reasoning-delta") {
+                    const reasoningChunk = typeof event.delta === "string" ? event.delta : typeof event.textDelta === "string" ? event.textDelta : typeof event.text === "string" ? event.text : "";
+                    if (!hasReceivedTextDelta && !assistantMsg.content) {
+                      const reasoningText = event.type === "reasoning-start" ? "Gemini is reasoning..." : (reasoningChunk || "Gemini is reasoning...");
+                      const reasoningPart = assistantMsg.parts?.find((p) => p.type === "reasoning");
+                      if (reasoningPart) {
+                        reasoningPart.text = (reasoningPart.text || "") + reasoningChunk;
+                      } else {
+                        assistantMsg.parts = [...(assistantMsg.parts || []), { type: "reasoning", text: reasoningText }];
+                      }
+                    }
+                  } else if (event.type === "text-delta") {
+                    const chunkText = typeof event.delta === "string" ? event.delta : typeof event.textDelta === "string" ? event.textDelta : typeof event.text === "string" ? event.text : "";
+                    if (chunkText) {
+                      if (!hasReceivedTextDelta) {
+                        hasReceivedTextDelta = true;
+                        // Remove any reasoning indicator
+                        assistantMsg.parts = (assistantMsg.parts || []).filter((p) => p.type !== "reasoning");
+                        if (assistantMsg.content.includes("Gemini is reasoning...")) {
+                          assistantMsg.content = assistantMsg.content.replace("Gemini is reasoning...", "");
+                        }
+                      }
+                      assistantMsg.content += chunkText;
+                      const textPart = assistantMsg.parts?.find((p) => p.type === "text");
+                      if (textPart) {
+                        textPart.text = (textPart.text || "") + chunkText;
+                      } else {
+                        assistantMsg.parts = [...(assistantMsg.parts || []), { type: "text", text: chunkText }];
+                      }
                     }
                   } else if (event.type === "tool-input-available" && event.toolCallId) {
                     if (event.toolName) {
                       toolNamesById.set(event.toolCallId, event.toolName);
+                    }
+                    const chunkText = typeof event.delta === "string" ? event.delta : typeof event.textDelta === "string" ? event.textDelta : typeof event.text === "string" ? event.text : "";
+                    if (chunkText) {
+                      assistantMsg.content += chunkText;
+                      const textPart = assistantMsg.parts?.find((p) => p.type === "text");
+                      if (textPart) {
+                        textPart.text = (textPart.text || "") + chunkText;
+                      } else {
+                        assistantMsg.parts = [...(assistantMsg.parts || []), { type: "text", text: chunkText }];
+                      }
                     }
                     if (event.toolName === "render_chart" && event.input && typeof event.input === "object" && event.input !== null) {
                       assistantMsg.chartData = event.input;
@@ -866,13 +947,40 @@ export default function DashboardPage() {
           setMessages((prev) => [...prev.slice(0, -1), { ...assistantMsg }]);
         }
       }
+      if (!assistantMsg.content && (!assistantMsg.parts || assistantMsg.parts.length === 0)) {
+        const emptyMsg = "Model returned an empty response—please try again.";
+        assistantMsg.content = emptyMsg;
+        assistantMsg.parts = [{ type: "text", text: emptyMsg }];
+        setMessages((prev) => [...prev.slice(0, -1), { ...assistantMsg }]);
+      }
+      if (!clearedTimeout) {
+        clearTimeout(timeoutId);
+        clearedTimeout = true;
+      }
     } catch (err: unknown) {
+      if (!clearedTimeout) {
+        clearTimeout(timeoutId);
+        clearedTimeout = true;
+      }
       const errMessage = err instanceof Error ? err.message : String(err);
-      console.error("Chat error:", err);
-      setMessages((prev) => [
-        ...prev,
-        { id: crypto.randomUUID(), role: "assistant", content: "Error: " + errMessage },
-      ]);
+      const isAbort = (err as Error)?.name === "AbortError" || scoredTimeout;
+      const displayMsg = isAbort
+        ? "Request timed out after 8 minutes (Gemini is experiencing high demand or rate limits). Please wait 30 seconds and try again."
+        : errMessage;
+
+      if (!isAbort) {
+        console.error("Chat error:", err);
+      }
+      setMessages((prev) => {
+        const last = prev[prev.length - 1];
+        if (last && last.role === "assistant" && !last.content && (!last.parts || last.parts.length === 0)) {
+          return [...prev.slice(0, -1), { ...last, content: displayMsg, parts: [{ type: "text", text: displayMsg }] }];
+        }
+        return [
+          ...prev,
+          { id: crypto.randomUUID(), role: "assistant", content: displayMsg, parts: [{ type: "text", text: displayMsg }] },
+        ];
+      });
     } finally {
       setIsLoading(false);
       fetchUsage();
@@ -1410,6 +1518,7 @@ export default function DashboardPage() {
                 <span className="hidden sm:inline">Prompts</span>
               </button>
               <input
+                ref={inputRef}
                 type="text"
                 value={input}
                 onChange={handleInputChange}

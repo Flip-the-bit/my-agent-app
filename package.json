@@ -21,7 +21,8 @@
     "react-dom": "19.3.1",
     "react-markdown": "^10.1.0",
     "recharts": "^3.11.3",
-    "remark-gfm": "^4.0.1"
+    "remark-gfm": "^4.0.1",
+    "undici": "^8.14.1"
   },
   "devDependencies": {
     "@opennextjs/cloudflare": "^1.20.20",

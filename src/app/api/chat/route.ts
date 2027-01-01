@@ -9,20 +9,69 @@ import { mapTool } from '@/lib/tools/map-tool';
 import { chartTool } from '@/lib/tools/chart-tool';
 import { createQueryTool } from '@/lib/tools/query-tool';
 import { tableHasUserIdInIndex } from '@/lib/db/table-scope';
+import { Agent, setGlobalDispatcher } from 'undici';
+
+if (typeof setGlobalDispatcher === 'function') {
+  try {
+    setGlobalDispatcher(new Agent({ headersTimeout: 600_000, bodyTimeout: 600_000 }));
+  } catch (err) {
+    console.warn('[API/CHAT] Failed to set undici global dispatcher:', err);
+  }
+}
 
 
 if (!process.env.GEMINI_API_KEY && process.env.GEMINI_API) {
   process.env.GEMINI_API_KEY = process.env.GEMINI_API;
 }
 
+
+function extractGeminiErrorMessage(err: unknown): string {
+  if (!err) return 'An unknown error occurred.';
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const anyErr = err as any;
+  // 1. Check data?.error?.message
+  const dataErrMessage = anyErr?.data?.error?.message;
+  if (typeof dataErrMessage === 'string' && dataErrMessage.trim()) {
+    return dataErrMessage;
+  }
+
+  // 2. Try parsing JSON from responseBody
+  const responseBody = anyErr?.responseBody;
+  if (typeof responseBody === 'string' && responseBody.trim()) {
+    try {
+      const parsed = JSON.parse(responseBody);
+      const parsedMsg = parsed?.error?.message;
+      if (typeof parsedMsg === 'string' && parsedMsg.trim()) {
+        return parsedMsg;
+      }
+    } catch {
+      // not valid json
+    }
+  }
+
+  // 3. Fall back to cause?.message ?? message ?? String(err)
+  const causeMessage = anyErr?.cause?.message;
+  if (typeof causeMessage === 'string' && causeMessage.trim()) {
+    return causeMessage;
+  }
+
+  const errMessage = anyErr?.message;
+  if (typeof errMessage === 'string' && errMessage.trim()) {
+    return errMessage;
+  }
+
+  return String(err);
+}
+
 const google = createGoogleGenerativeAI({
   apiKey: process.env.GEMINI_API_KEY || process.env.GEMINI_API,
 });
-const modelId = process.env.GEMINI_MODEL || "gemini-3.8-flash";
+const defaultModelId = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
 
 const pool = new Pool({ connectionString: process.env.DATABASE_URL });
 
 export async function POST(request: Request) {
+  const startTime = Date.now();
   console.log('[API/CHAT] POST request received');
   const { data: session } = await auth.getSession();
   const user = session?.user;
@@ -59,7 +108,6 @@ export async function POST(request: Request) {
 
   console.log('[API/CHAT] activePromptId:', activePromptId);
 
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const latestMessageContent = messages[messages.length - 1]?.content || "";
 
   const effectivePromptId = activePromptId ?? promptId;
@@ -103,6 +151,17 @@ export async function POST(request: Request) {
       unique_keys: Array.isArray(r.unique_keys) ? (r.unique_keys as string[]) : [],
       headers: Array.isArray(r.headers) ? (r.headers as string[]) : [],
     }));
+  }
+  let modelId = defaultModelId;
+  if (activePromptContent) {
+    const modelMatch = activePromptContent.match(/^\s*MODEL\s*:\s*(gemini-[a-z0-9.-]+)\s*$/im);
+    if (modelMatch) {
+      modelId = modelMatch[1].toLowerCase();
+      activePromptContent = activePromptContent.replace(/^\s*MODEL\s*:\s*(gemini-[a-z0-9.-]+)\s*$/im, '').trim();
+      if (promptTextToCombine) {
+        promptTextToCombine = promptTextToCombine.replace(/^\s*MODEL\s*:\s*(gemini-[a-z0-9.-]+)\s*$/im, '').trim();
+      }
+    }
   }
 
   if (effectivePromptId) {
@@ -456,8 +515,15 @@ export async function POST(request: Request) {
     systemPrompt += `\n\nRegistered Neon Tables available for this prompt:\n${tableSpecsText}\n\nWhen saving data, call saveTableToNeonTool once per row or item, specifying the tableName and data mapping column keys to values.\n\nIMPORTANT: You must output ALL ${promptTablesInfo.length} requested Markdown tables completely in this single response. Keep narrative text cells concise (under 15 words per cell) so every table finishes cleanly without truncation.`;
   }
 
-  const aiMessages = messages.map((m: { role: string; content: string }, index: number) => {
-    if (index === messages.length - 1 && m.role === 'user' && promptTextToCombine) {
+  const hasNeonDefs = Boolean(
+    promptTablesInfo.length > 0 ||
+    (activePromptContent && (/NEON TABLE/i.test(activePromptContent) || /NEON TABLE DEFINITIONS/i.test(activePromptContent) || /Table\s+\d+/i.test(activePromptContent)))
+  );
+  const isStandardEval = !/\+guide|chart|map|graph|plot|visualiz/i.test(latestMessageContent);
+  const chatMessages = (hasNeonDefs && isStandardEval && messages.length > 2) ? messages.slice(-2) : messages;
+
+  const aiMessages = chatMessages.map((m: { role: string; content: string }, index: number) => {
+    if (index === chatMessages.length - 1 && m.role === 'user' && promptTextToCombine) {
       let rawInput = m.content;
       const match = rawInput.match(/^\[Using: [^\]]+\]\n?([\s\S]*)$/);
       if (match) {
@@ -476,6 +542,10 @@ export async function POST(request: Request) {
 
   try {
     console.log(`[API/CHAT] Calling streamText with ${modelId}. Key present:`, !!process.env.GEMINI_API_KEY);
+    const timeoutSignal = AbortSignal.timeout(480_000);
+    const abortSignal = AbortSignal.any([request.signal, timeoutSignal]);
+    let loggedFirstChunk = false;
+
     const result = await streamText({
       model: google(modelId),
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -484,7 +554,20 @@ export async function POST(request: Request) {
       tools: toolsToUse,
 
       maxOutputTokens: 16384,
+      maxRetries: 0,
+      abortSignal,
       stopWhen: stepCountIs(3),
+      onChunk: (chunk) => {
+        if (!loggedFirstChunk) {
+          loggedFirstChunk = true;
+          console.log(`[API/CHAT] first chunk in ${Date.now() - startTime}ms`);
+        }
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const chunkObj = chunk as any;
+        if (chunkObj?.type === 'text-delta') {
+          console.log(`[API/CHAT] First text delta in ${Date.now() - startTime}ms`);
+        }
+      },
       onStepFinish: (step) => {
         const s = step as Record<string, unknown>;
         const tcArr = Array.isArray(s.toolCalls) ? (s.toolCalls as Array<{ toolName?: string }>) : [];
@@ -501,10 +584,13 @@ export async function POST(request: Request) {
           textLength: typeof s.text === 'string' ? s.text.length : undefined,
         });
       },
-      onError: ({ error }) => {
-        console.error('[API/CHAT] streamText onError:', error);
+      onError: (err) => {
+        console.error("[API/CHAT] Stream error details:", extractGeminiErrorMessage(err), err);
+        console.log(`[API/CHAT] Stream finished in ${Date.now() - startTime}ms with error`);
+        return extractGeminiErrorMessage(err);
       },
       onFinish: async ({ text, finishReason, usage, steps, toolResults }) => {
+        console.log(`[API/CHAT] Stream finished in ${Date.now() - startTime}ms`);
         console.log('[API/CHAT] finish:', { finishReason, usage });
         console.log('[API/CHAT] streamText onFinish. Length:', text?.length || 0);
 
@@ -802,23 +888,34 @@ export async function POST(request: Request) {
     });
 
     console.log('[API/CHAT] Returning UI message stream response');
-    const responseStream = result.toUIMessageStreamResponse();
-    responseStream.headers.set('X-Agent-Model', modelId);
+    const responseStream = result.toUIMessageStreamResponse({
+      headers: { 'X-Agent-Model': modelId },
+      onError: (err) => {
+        console.error("[API/CHAT] Stream error details:", extractGeminiErrorMessage(err), err);
+        console.log(`[API/CHAT] Stream finished in ${Date.now() - startTime}ms with error`);
+        return extractGeminiErrorMessage(err);
+      },
+    });
     return responseStream;
   } catch (err: unknown) {
-    const errorMessage = err instanceof Error ? err.message : String(err);
-    console.error('[API/CHAT] Error:', err);
+    const extractedMessage = extractGeminiErrorMessage(err);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const anyErr = err as any;
+    const statusCode = typeof anyErr?.statusCode === 'number' ? anyErr.statusCode : undefined;
+    console.error(`[API/CHAT] error after ${Date.now() - startTime}ms:`, err);
+    const isTimeout = extractedMessage.toLowerCase().includes('timeout') || extractedMessage.toLowerCase().includes('abort') || (Date.now() - startTime >= 479_000);
+    const finalExtractedMessage = isTimeout ? "Request timed out after 8 minutes" : extractedMessage;
+    const isRateLimit = statusCode === 429 || finalExtractedMessage.includes('429') || finalExtractedMessage.toLowerCase().includes('rate limit') || finalExtractedMessage.toLowerCase().includes('quota');
+    const status = statusCode ?? (isTimeout ? 504 : isRateLimit ? 429 : 500);
+
     const assistantMsgId = crypto.randomUUID();
-    const errText = `⚠️ Gemini API Error: ${errorMessage}`;
+    const errText = finalExtractedMessage;
     const errParts = [{ type: 'text', text: errText }];
     await sql`
       INSERT INTO messages (id, thread_id, role, content, sources, parts) VALUES (${assistantMsgId}, ${threadId}, 'assistant', ${errText}, ${JSON.stringify([])}, ${JSON.stringify(errParts)})
     `.catch((dbErr) => console.error('[API/CHAT] Failed to persist error message:', dbErr));
 
-    return new NextResponse(`⚠️ Gemini API Error: ${errorMessage}`, {
-      status: 200,
-      headers: { 'Content-Type': 'text/plain; charset=utf-8' },
-    });
+    return NextResponse.json({ error: finalExtractedMessage }, { status });
   }
 }
 
