@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { sql, ensureTables } from '@/lib/db';
 import { auth } from '@/lib/auth/server';
-import { tableHasUserIdInUniqueIndex } from '@/lib/db/table-scope';
+import { tableHasUserIdInIndex } from '@/lib/db/table-scope';
 
 function isDatabaseOwner(userId: string): boolean {
   const ADMIN_USER_IDS = (process.env.ADMIN_USER_IDS || '').split(',').map((s) => s.trim()).filter(Boolean);
@@ -192,11 +192,14 @@ export async function GET(request: Request) {
       let rows: Record<string, unknown>[] = [];
       try {
         const isCustomTable = meta.physical_table.startsWith('custom_');
-        const filterByUser = await tableHasUserIdInUniqueIndex(meta.physical_table);
+        const filterByUser = await tableHasUserIdInIndex(meta.physical_table);
         let queryResult;
         if (isCustomTable || filterByUser) {
+          if (!userId) {
+            return NextResponse.json({ error: 'Unauthorized: User ID required for user-scoped table view' }, { status: 401 });
+          }
           queryResult = await sql.query(
-            `SELECT * FROM public."${meta.physical_table}" WHERE user_id = $1 ORDER BY id ASC`,
+            `SELECT * FROM public."${meta.physical_table}" WHERE "user_id" = $1 ORDER BY id ASC`,
             [userId]
           );
         } else {

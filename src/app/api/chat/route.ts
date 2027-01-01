@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { mapTool } from '@/lib/tools/map-tool';
 import { chartTool } from '@/lib/tools/chart-tool';
 import { createQueryTool } from '@/lib/tools/query-tool';
-import { tableHasUserIdInUniqueIndex } from '@/lib/db/table-scope';
+import { tableHasUserIdInIndex } from '@/lib/db/table-scope';
 
 
 if (!process.env.GEMINI_API_KEY && process.env.GEMINI_API) {
@@ -59,30 +59,8 @@ export async function POST(request: Request) {
 
   console.log('[API/CHAT] activePromptId:', activePromptId);
 
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const latestMessageContent = messages[messages.length - 1]?.content || "";
-
-  // Scope Resolution Rules:
-  // - If user explicitly prefixes @chat -> chat_only mode (highest priority).
-  // - If !activePromptId: Always run in chat_only mode (never query Neon prompt tables).
-  // - If activePromptId IS active:
-  //   - If user types @prompt OR asks to chart, plot, count, rank, or query stored/saved data -> prompt_db mode.
-  //   - Otherwise -> chat_only mode.
-  let scopeMode: "chat_only" | "prompt_db" = "chat_only";
-
-  if (/@chat\b/i.test(latestMessageContent)) {
-    scopeMode = "chat_only";
-  } else if (!activePromptId) {
-    scopeMode = "chat_only";
-  } else if (
-    /@prompt\b/i.test(latestMessageContent) ||
-    /(@prompt\b|\bdatabase\b|\bstored\b|\bsaved\b|\btable\b|\brows\b|\ball albums\b|\ball tracks\b|\btop \d+\b|\baverage\b|\bcount\b)/i.test(latestMessageContent)
-  ) {
-    scopeMode = "prompt_db";
-  } else {
-    scopeMode = "chat_only";
-  }
-
-  console.log('[API/CHAT] scopeMode:', scopeMode, 'activePromptId:', activePromptId);
 
   const effectivePromptId = activePromptId ?? promptId;
 
@@ -90,7 +68,8 @@ export async function POST(request: Request) {
   let activePromptContent: string | null = null;
   let promptTablesInfo: Array<{ logical_name: string; physical_table: string; unique_keys: string[]; headers: string[] }> = [];
   let registeredPromptTables: Array<{ id: number; physical_table: string; unique_keys: string[]; headers: string[] }> = [];
-  
+
+  // Context Resolution & Prompt Text Injection:
   if (effectivePromptId) {
     const promptRecord = await sql`
       SELECT id, user_id, manager_user_id, title, prompt_text, is_shared FROM saved_prompts WHERE id = ${Number(effectivePromptId)}
@@ -101,9 +80,7 @@ export async function POST(request: Request) {
       const allowed = managerId === userId || Boolean(p.is_shared) || adminOwner;
       if (allowed) {
         activePromptContent = p.prompt_text || null;
-        if (scopeMode === "prompt_db") {
-          promptTextToCombine = p.prompt_text || null;
-        }
+        promptTextToCombine = p.prompt_text || null;
       }
     }
 
@@ -128,7 +105,7 @@ export async function POST(request: Request) {
     }));
   }
 
-  if (scopeMode === "prompt_db" && effectivePromptId) {
+  if (effectivePromptId) {
     try {
       const ptRecords = await sql.query("SELECT logical_name, physical_table FROM prompt_tables WHERE prompt_id = $1 ORDER BY id ASC", [Number(effectivePromptId)]);
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -138,7 +115,7 @@ export async function POST(request: Request) {
         const physicalTableName = pt.physical_table;
         if (physicalTableName) {
           try {
-            const filterByUser = await tableHasUserIdInUniqueIndex(physicalTableName);
+            const filterByUser = await tableHasUserIdInIndex(physicalTableName);
             let exactTotal = 0;
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             let rows: any[] = [];
@@ -154,7 +131,7 @@ export async function POST(request: Request) {
                 // eslint-disable-next-line @typescript-eslint/no-explicit-any
                 rows = (rowRes as any).rows ?? rowRes;
                 if (Array.isArray(rows) && rows.length > 0) {
-                  dbRowsSummary += `\nTable "${pt.logical_name || physicalTableName}" (Exact Total Rows: ${exactTotal}) (user-scoped by unique index):\n${JSON.stringify(rows)}\n`;
+                  dbRowsSummary += `\nTable "${pt.logical_name || physicalTableName}" (Exact Total Rows: ${exactTotal}) (user-scoped by index):\n${JSON.stringify(rows)}\n`;
                 }
               } else {
                 dbRowsSummary += `\nTable "${pt.logical_name || physicalTableName}" (Exact Total Rows: 0) (authentication required for user-scoped table):\n[]\n`;
@@ -179,24 +156,10 @@ export async function POST(request: Request) {
       }
       if (dbRowsSummary) {
         promptTextToCombine = (promptTextToCombine ? promptTextToCombine + "\n\n" : "") +
-          `\n\n### STORED NEON DATABASE ROWS FOR THIS PROMPT (USE THIS DATA DIRECTLY):\n${dbRowsSummary}\n\nCRITICAL (@prompt MODE): Do NOT restrict your answer to the single album discussed earlier in this chat thread. You MUST query/use the Neon database tables listed above across ALL stored albums for this prompt. When sorting or ranking across all rows (like "top 10"), call query_prompt_tables or use the complete rows provided above.\n\n*Note: You DO have access to the user's stored Neon database rows provided above—use them directly to answer questions or call ` + "`render_chart`" + `.*`;
+          `\n\n### STORED NEON DATABASE ROWS FOR THIS PROMPT (USE THIS DATA DIRECTLY):\n${dbRowsSummary}\n\nCRITICAL: Do NOT restrict your answer to the single item discussed earlier in this chat thread. You MUST query/use the Neon database tables listed above across ALL stored records for this prompt. When sorting or ranking across all rows (like "top 10"), call query_prompt_tables or use the complete rows provided above.\n\n*Note: You DO have access to the user's stored Neon database rows provided above—use them directly to answer questions or call ` + "`render_chart`" + `.*`;
       }
     } catch (err) {
       console.warn('[API/CHAT] Failed to query prompt_tables for context injection:', err);
-    }
-  } else if (scopeMode === "chat_only" && promptTablesInfo.length > 0 && /chart|graph|plot|trend|visual|compare|comparison|visualize/i.test(latestMessageContent)) {
-    for (const pt of promptTablesInfo) {
-      try {
-        const queryRes = await sql.query(`SELECT * FROM public."${pt.physical_table}" LIMIT 100`, []);
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const rows = (queryRes as any).rows ?? queryRes;
-        if (Array.isArray(rows) && rows.length > 0) {
-          promptTextToCombine = (promptTextToCombine ? promptTextToCombine + "\n\n" : "") +
-            `[Data Preview from Table "${pt.logical_name}":\n${JSON.stringify(rows.slice(0, 50))}\n]`;
-        }
-      } catch (err) {
-        console.warn(`[API/CHAT] Failed to preview table ${pt.physical_table} for chart:`, err);
-      }
     }
   }
 
@@ -467,32 +430,14 @@ export async function POST(request: Request) {
   });
 
 
-  const isMapRequest = /map|location|route|border/i.test(latestMessageContent);
-  const isChartRequest = /chart|graph|plot|trend|visual|compare|comparison|visualize/i.test(latestMessageContent);
-  const isPromptQueryRequest = /@prompt\b/i.test(latestMessageContent);
-
-  // Disable map/chart/query tools during standard stored-prompt evaluations:
-  // When activePrompt defines NEON TABLE DEFINITIONS and the user message does NOT ask for a map, chart, or @prompt database query,
-  // pass tools: undefined to streamText so gemini-3.5-flash-lite focuses 100% on following the stored prompt's exact table formatting and example rows.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  let toolsToUse: Record<string, any> | undefined = undefined;
-
-  if (promptTablesInfo.length > 0 && !isMapRequest && !isChartRequest && !isPromptQueryRequest) {
-    toolsToUse = undefined;
-  } else {
-    toolsToUse = scopeMode === "prompt_db" ? {
-      fetchUrl: fetchUrlTool,
-      saveTableToNeon: saveTableToNeonTool,
-      render_map: mapTool,
-      render_chart: chartTool,
-      query_prompt_tables: createQueryTool(userId),
-    } : {
-      fetchUrl: fetchUrlTool,
-      saveTableToNeon: saveTableToNeonTool,
-      render_map: mapTool,
-      render_chart: chartTool,
-    };
-  }
+  // Clean active conversation without scope prefixes
+  const toolsToUse = {
+    fetchUrl: fetchUrlTool,
+    saveTableToNeon: saveTableToNeonTool,
+    render_map: mapTool,
+    render_chart: chartTool,
+    query_prompt_tables: createQueryTool(userId),
+  };
 
 
 
@@ -509,10 +454,6 @@ export async function POST(request: Request) {
       )
       .join('\n\n');
     systemPrompt += `\n\nRegistered Neon Tables available for this prompt:\n${tableSpecsText}\n\nWhen saving data, call saveTableToNeonTool once per row or item, specifying the tableName and data mapping column keys to values.\n\nIMPORTANT: You must output ALL ${promptTablesInfo.length} requested Markdown tables completely in this single response. Keep narrative text cells concise (under 15 words per cell) so every table finishes cleanly without truncation.`;
-  }
-
-  if (scopeMode === "chat_only") {
-    systemPrompt += `\n\nSCOPE: CURRENT CHAT THREAD ONLY (@chat). Do NOT access or reference external database records. Count, analyze, or chart ONLY the items explicitly evaluated or present in the messages of this current conversation thread.`;
   }
 
   const aiMessages = messages.map((m: { role: string; content: string }, index: number) => {

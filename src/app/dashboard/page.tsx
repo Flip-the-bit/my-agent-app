@@ -1194,9 +1194,9 @@ export default function DashboardPage() {
                           const promptTitleOnly = usingPart.replace(/^\[Using:\s*|\s*\]$/g, "");
                           return (
                             <div className="flex flex-col gap-1.5">
-                              <span className="inline-flex items-center gap-1.5 self-start rounded-full bg-indigo-700/50 border border-indigo-400/30 px-2.5 py-0.5 text-xs font-medium text-indigo-200" title={'@prompt - ' + promptTitleOnly}>
+                              <span className="inline-flex items-center gap-1.5 self-start rounded-full bg-indigo-700/50 border border-indigo-400/30 px-2.5 py-0.5 text-xs font-medium text-indigo-200" title={promptTitleOnly}>
                                 <BookOpen className="h-3 w-3 shrink-0" />
-                                <span>@prompt &middot; {promptTitleOnly}</span>
+                                <span>{promptTitleOnly}</span>
                               </span>
                               {rest && <span>{rest}</span>}
                             </div>
