@@ -8,8 +8,10 @@ import { z } from 'zod';
 import { mapTool } from '@/lib/tools/map-tool';
 import { chartTool } from '@/lib/tools/chart-tool';
 import { createQueryTool } from '@/lib/tools/query-tool';
+import { mathSuiteTools } from '@/lib/tools/math-suite';
 import { tableHasUserIdInIndex } from '@/lib/db/table-scope';
 import { Agent, setGlobalDispatcher } from 'undici';
+
 
 if (typeof setGlobalDispatcher === 'function') {
   try {
@@ -489,17 +491,11 @@ export async function POST(request: Request) {
   });
 
 
-  // Clean active conversation without scope prefixes
-  const toolsToUse = {
-    fetchUrl: fetchUrlTool,
-    saveTableToNeon: saveTableToNeonTool,
-    render_map: mapTool,
-    render_chart: chartTool,
-    query_prompt_tables: createQueryTool(userId),
-  };
-
-
-
+  const hasNeonDefs = Boolean(
+    promptTablesInfo.length > 0 ||
+    (activePromptContent && (/NEON TABLE/i.test(activePromptContent) || /NEON TABLE DEFINITIONS/i.test(activePromptContent) || /Table\s+\d+/i.test(activePromptContent)))
+  );
+  const isStandardEval = !/\+guide|chart|map|graph|plot|visualiz/i.test(latestMessageContent);
 
   let systemPrompt = activePromptContent 
     ? `${activePromptContent}\n\nYou are a helpful AI assistant with live Google Search access enabled for real-time news, weather, and current information. Never claim that you lack internet or live news access. When generating large tables or detailed lists, always provide complete, unabridged rows and details rather than truncating early. When you use the fetchUrl tool to retrieve content from a URL, always synthesize the information and write a clear, thorough, and helpful final text answer to the user. \n\nTOOL SELECTION RULES:\n- Only call render_map when the user explicitly asks for a geographic map, locations, borders, or routes.\n- Only call render_chart when the user explicitly asks for a chart, bar/line/area/pie/radar graph, plot, or numerical data comparison.\n- NEVER call render_map merely because a country or city name appears in a statistical/chart question.\n\nIf saveTableToNeonTool is used, keep tool arguments clean without redundant whitespace.`
@@ -515,11 +511,18 @@ export async function POST(request: Request) {
     systemPrompt += `\n\nRegistered Neon Tables available for this prompt:\n${tableSpecsText}\n\nWhen saving data, call saveTableToNeonTool once per row or item, specifying the tableName and data mapping column keys to values.\n\nIMPORTANT: You must output ALL ${promptTablesInfo.length} requested Markdown tables completely in this single response. Keep narrative text cells concise (under 15 words per cell) so every table finishes cleanly without truncation.`;
   }
 
-  const hasNeonDefs = Boolean(
-    promptTablesInfo.length > 0 ||
-    (activePromptContent && (/NEON TABLE/i.test(activePromptContent) || /NEON TABLE DEFINITIONS/i.test(activePromptContent) || /Table\s+\d+/i.test(activePromptContent)))
-  );
-  const isStandardEval = !/\+guide|chart|map|graph|plot|visualiz/i.test(latestMessageContent);
+  // Clean active conversation without scope prefixes
+  const toolsToUse = hasNeonDefs && isStandardEval
+    ? undefined
+    : {
+        fetchUrl: fetchUrlTool,
+        saveTableToNeon: saveTableToNeonTool,
+        render_map: mapTool,
+        render_chart: chartTool,
+        query_prompt_tables: createQueryTool(userId),
+        ...mathSuiteTools,
+      };
+
   const chatMessages = (hasNeonDefs && isStandardEval && messages.length > 2) ? messages.slice(-2) : messages;
 
   const aiMessages = chatMessages.map((m: { role: string; content: string }, index: number) => {
